@@ -27,6 +27,17 @@ rusqlite = { version = "0.32", features = ["bundled"] }   # bundled：自带 SQL
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 zip = { version = "2", default-features = false, features = ["deflate"] }
 base64 = "0.22"
+# P006：DeepSeek 文本请求，以及密钥落盘加密（Windows 上包装密钥再套 DPAPI）
+ureq = { version = "2.12", default-features = false, features = ["tls"] }
+chacha20poly1305 = "0.10"
+getrandom = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+  "Win32_Foundation",
+  "Win32_Security_Cryptography",
+  "Win32_System_Memory",
+] }
 
 [profile.release]
 # 安装包尽量小：发布版开 LTO + 去符号（体积换编译时间，一期可接受）

@@ -1355,3 +1355,207 @@ fn walk_files(root: &Path) -> Vec<PathBuf> {
     }
     out
 }
+
+fn read_http(sock: &mut std::net::TcpStream) -> String {
+    use std::io::Read;
+    sock.set_read_timeout(Some(std::time::Duration::from_secs(2)))
+        .unwrap();
+    let mut buf = Vec::new();
+    let mut tmp = [0u8; 2048];
+    loop {
+        match sock.read(&mut tmp) {
+            Ok(0) => break,
+            Ok(n) => {
+                buf.extend_from_slice(&tmp[..n]);
+                if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                    let header_end = buf.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+                    let header = String::from_utf8_lossy(&buf[..header_end]);
+                    let length = header
+                        .lines()
+                        .find_map(|line| {
+                            let rest = line.strip_prefix("Content-Length:")?;
+                            rest.trim().parse::<usize>().ok()
+                        })
+                        .unwrap_or(0);
+                    if buf.len() >= header_end + length {
+                        break;
+                    }
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    String::from_utf8_lossy(&buf).into_owned()
+}
+
+/// 本地假 DeepSeek。hold 用来测超时。返回 base URL 和收到的请求原文。
+fn spawn_deepseek(status: u16, body: &str, hold: std::time::Duration) -> (String, std::sync::Arc<std::sync::Mutex<String>>) {
+    use std::io::Write;
+    use std::net::TcpListener;
+    use std::sync::{Arc, Mutex};
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let seen = Arc::new(Mutex::new(String::new()));
+    let seen_bg = seen.clone();
+    let body = body.to_string();
+    std::thread::spawn(move || {
+        let Ok((mut sock, _)) = listener.accept() else { return };
+        let req = read_http(&mut sock);
+        *seen_bg.lock().unwrap() = req;
+        std::thread::sleep(hold);
+        let resp = format!(
+            "HTTP/1.1 {status} OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let _ = sock.write_all(resp.as_bytes());
+    });
+    (format!("http://127.0.0.1:{port}"), seen)
+}
+
+fn chat_config(base: &str, timeout_ms: u64) -> star_canvas_lib::chat::ChatConfig {
+    star_canvas_lib::chat::ChatConfig {
+        base_url: base.into(),
+        model: "deepseek-chat".into(),
+        timeout: std::time::Duration::from_millis(timeout_ms),
+    }
+}
+
+#[test]
+fn deepseek_key_is_sealed_and_roundtrips() {
+    let dir = tmp_dir("seal-key");
+    let key = "sk-test-fixture-not-a-real-key";
+    star_canvas_lib::secrets::seal(&dir, key).unwrap();
+    let stored = fs::read(dir.join("secrets").join("deepseek.bin")).unwrap();
+    assert!(
+        !stored.windows(key.len()).any(|window| window == key.as_bytes()),
+        "密文文件里不能出现明文密钥"
+    );
+    assert_eq!(star_canvas_lib::secrets::open(&dir).unwrap().as_deref(), Some(key));
+}
+
+#[test]
+fn deepseek_chat_replies_on_the_requesting_board_only() {
+    let dir = tmp_dir("deepseek-ok");
+    let database = Db::open(&dir).unwrap();
+    star_canvas_lib::secrets::seal(&database.data_dir, "sk-test-fixture").unwrap();
+    {
+        let conn = database.lock();
+        db::create_board(&conn, "board-a", "A", 1).unwrap();
+        db::create_board(&conn, "board-b", "B", 2).unwrap();
+        let mut foreign = sample_node("board-b", "secret-node", "只属于B的标题");
+        foreign.body = "B的正文不该进A的请求".into();
+        db::upsert_node(&conn, &foreign).unwrap();
+    }
+    let reply = r#"{"choices":[{"message":{"role":"assistant","content":"下一张画雪地里的她"}}]}"#;
+    let (base, seen) = spawn_deepseek(200, reply, std::time::Duration::from_millis(0));
+    let result = star_canvas_lib::chat::send_chat(
+        &database,
+        "board-a",
+        "下一张画什么",
+        &["secret-node".into()],
+        &chat_config(&base, 2000),
+    )
+    .unwrap();
+    assert_eq!(result["replied"], true);
+    assert_eq!(result["wakeState"], "queued");
+    assert!(result["taskNodeId"].is_null());
+    let conn = database.lock();
+    let (a_messages, a_tasks) = db::get_conversation(&conn, "board-a").unwrap();
+    let (b_messages, _) = db::get_conversation(&conn, "board-b").unwrap();
+    assert!(a_tasks.is_empty(), "对话模式不建生图任务");
+    assert_eq!(a_messages.len(), 2);
+    assert_eq!(a_messages[0].role, "user");
+    assert_eq!(a_messages[0].body, "下一张画什么");
+    assert_eq!(a_messages[1].role, "assistant");
+    assert_eq!(a_messages[1].body, "下一张画雪地里的她");
+    assert!(b_messages.is_empty());
+    let request = seen.lock().unwrap().clone();
+    assert!(request.contains("Bearer sk-test-fixture"));
+    assert!(request.contains("\"stream\":false"));
+    assert!(!request.contains("只属于B的标题"), "别的板的节点不能进提示");
+}
+
+#[test]
+fn deepseek_failure_writes_nothing_and_timeout_settles() {
+    let dir = tmp_dir("deepseek-fail");
+    let database = Db::open(&dir).unwrap();
+    {
+        let conn = database.lock();
+        db::create_board(&conn, "board-a", "A", 1).unwrap();
+    }
+    let missing = star_canvas_lib::chat::send_chat(
+        &database,
+        "board-a",
+        "你好",
+        &[],
+        &chat_config("http://127.0.0.1:9", 300),
+    )
+    .unwrap_err();
+    assert!(missing.contains("还没有配置"), "{missing}");
+
+    star_canvas_lib::secrets::seal(&database.data_dir, "sk-test-fixture").unwrap();
+    let (base, _) = spawn_deepseek(500, "nope sk-test-fixture", std::time::Duration::from_millis(0));
+    let err = star_canvas_lib::chat::send_chat(
+        &database,
+        "board-a",
+        "你好",
+        &[],
+        &chat_config(&base, 2000),
+    )
+    .unwrap_err();
+    assert!(err.contains("500"), "{err}");
+    assert!(!err.contains("sk-test-fixture"), "错误里不能带密钥");
+    let conn = database.lock();
+    let (messages, _) = db::get_conversation(&conn, "board-a").unwrap();
+    drop(conn);
+    assert!(messages.is_empty(), "失败不落半截对话");
+
+    let (slow, _) = spawn_deepseek(
+        200,
+        r#"{"choices":[{"message":{"content":"太慢"}}]}"#,
+        std::time::Duration::from_secs(3),
+    );
+    let timed = star_canvas_lib::chat::send_chat(
+        &database,
+        "board-a",
+        "还在吗",
+        &[],
+        &chat_config(&slow, 200),
+    )
+    .unwrap_err();
+    assert!(timed.contains("超时") || timed.contains("失败"), "{timed}");
+    let conn = database.lock();
+    let (messages, _) = db::get_conversation(&conn, "board-a").unwrap();
+    assert!(messages.is_empty());
+}
+
+#[test]
+fn image_mode_does_not_call_deepseek() {
+    let dir = tmp_dir("deepseek-image");
+    let database = Db::open(&dir).unwrap();
+    star_canvas_lib::secrets::seal(&database.data_dir, "sk-test-fixture").unwrap();
+    {
+        let conn = database.lock();
+        db::create_board(&conn, "board-a", "A", 1).unwrap();
+    }
+    let (_base, seen) = spawn_deepseek(200, r#"{"choices":[{"message":{"content":"不该出现"}}]}"#, std::time::Duration::from_millis(0));
+    let result = star_canvas_lib::enqueue_media_message(
+        &database,
+        "board-a",
+        "画一张",
+        &[],
+        "image",
+        "1:1",
+        1,
+        "medium",
+    )
+    .unwrap();
+    assert_eq!(result["wakeState"], "queued");
+    assert!(result["taskNodeId"].is_string());
+    assert!(seen.lock().unwrap().is_empty(), "图片模式不能打到 DeepSeek");
+    let conn = database.lock();
+    let (_, tasks) = db::get_conversation(&conn, "board-a").unwrap();
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(tasks[0].status, "pending");
+    assert_eq!(tasks[0].wake_state, "queued");
+}

@@ -205,6 +205,8 @@ export function ChatDrawer({
             ? "任务已建好并通知未晞,结果会落到画布右侧"
             : "任务已排队,回聊天说「按画布来」即可触发",
         );
+      } else if (result.replied) {
+        onNotice("未晞回你了");
       } else if (result.wakeState !== "notified") {
         onNotice("消息已保存,回聊天说「按画布来」我就来回你");
       }
