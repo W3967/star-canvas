@@ -15,6 +15,8 @@
 //   P000–P002：createMockApi()（内存 + localStorage，只为跑 UI）
 //   P003 起  ：createTauriApi() —— 真实 invoke 到 Rust SQLite，杀进程重开数据都在
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
+import { bytesToBase64 } from "./lib/compat";
+import { setPresetAssetUrls } from "./presets";
 
 export type NodeStatus = "baseline" | "candidate" | "final" | "discarded";
 export type NodeKind = "image" | "text" | "video" | "task";
@@ -355,6 +357,70 @@ function blobUrl(dir: string, key: string | null | undefined): string | null {
   return convertFileSrc(`${dir}/media/${key}`);
 }
 
+/**
+ * 空画布按钮不带文件参数。这里补一次系统文件框，不改 App.tsx 的 JSX。
+ * 取消时返回 null，调用方必须当成失败，不能当成「已经摆好」。
+ */
+function pickCharacterSheetZip(): Promise<string | null> {
+  return new Promise((resolve) => {
+    const input = document.createElement("input");
+    input.type = "file";
+    input.accept = ".zip,application/zip";
+    input.multiple = false;
+    let settled = false;
+    // click() 同一轮里的 focus 不算对话框关掉。下一拍之后的 focus 才是。
+    let dialogArmed = false;
+    const armTimer = window.setTimeout(() => {
+      dialogArmed = true;
+    }, 0);
+
+    const finish = (file: File | null) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(armTimer);
+      window.removeEventListener("focus", onFocus);
+      input.remove();
+      if (!file) {
+        resolve(null);
+        return;
+      }
+      void file.arrayBuffer().then(
+        (buffer) => resolve(bytesToBase64(new Uint8Array(buffer))),
+        () => resolve(null),
+      );
+    };
+
+    // WebView2 取消文件框时不一定派发 cancel。对话框关掉后窗口会重新得到焦点，
+    // 稍等一会儿让 change 先到；到了点还没有文件，就当作取消。
+    const onFocus = () => {
+      if (!dialogArmed) return;
+      window.setTimeout(() => {
+        if (settled) return;
+        finish(input.files?.[0] ?? null);
+      }, 400);
+    };
+
+    input.addEventListener("change", () => finish(input.files?.[0] ?? null));
+    input.addEventListener("cancel", () => finish(null));
+    window.addEventListener("focus", onFocus);
+    document.body.appendChild(input);
+    input.click();
+  });
+}
+
+/** 把已导入设定集的本地 URL 填回 PRESET_ASSETS，供 nodeThumbUrl / 看大图读取。 */
+function hydratePresetAssets(nodes: CanvasNode[]): void {
+  const urls: Record<string, { thumbUrl?: string; originalUrl?: string }> = {};
+  for (const node of nodes) {
+    if (!node.presetKey) continue;
+    const thumbUrl = node.thumbUrl ?? undefined;
+    const originalUrl = node.originalUrl ?? undefined;
+    if (!thumbUrl && !originalUrl) continue;
+    urls[node.presetKey] = { thumbUrl, originalUrl };
+  }
+  if (Object.keys(urls).length > 0) setPresetAssetUrls(urls);
+}
+
 /** Rust 返回的节点补上三个运行时 URL 字段（不入库、不入快照）。 */
 function decorateNode(raw: Record<string, unknown>, dir: string): CanvasNode {
   const node = raw as unknown as CanvasNode;
@@ -374,8 +440,14 @@ function createTauriApi(): StarCanvasApi {
       const data = await invoke<Board & { board?: unknown }>("get_board_data", {
         boardId: id,
       });
+      const nodes = (data.nodes ?? []).map((n) =>
+        decorateNode(n as unknown as Record<string, unknown>, dir),
+      );
+      // 带 presetKey 的节点，画面读的是 PRESET_ASSETS 而不是节点自己的 URL
+      // （App.tsx nodeThumbUrl）。导入落盘之后、以及下次打开，都从媒体目录回填。
+      hydratePresetAssets(nodes);
       return {
-        nodes: (data.nodes ?? []).map((n) => decorateNode(n as unknown as Record<string, unknown>, dir)),
+        nodes,
         edges: data.edges ?? [],
         groups: data.groups ?? [],
       };
@@ -526,8 +598,19 @@ function createTauriApi(): StarCanvasApi {
     },
 
     async seedPreset() {
-      // P005 才做设定集导入；这里明确报错，不假装成功。
-      throw new Error("模板板导入在 P005 实现（当前需要用户自选设定集）");
+      // 空画布上的「恢复预置设定集」会进到这里。用系统文件框选 zip，
+      // 不改 App.tsx 的按钮。取消或压缩包不合法都抛错，不假装已经摆好。
+      const zipBase64 = await pickCharacterSheetZip();
+      if (!zipBase64) {
+        throw new Error("没有选择设定集压缩包");
+      }
+      try {
+        await invoke("seed_preset", { boardId: await boardId(), zipBase64 });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        throw new Error(message);
+      }
+      return { ok: true as const };
     },
 
     async sendMessage(args: SendMessageArgs) {
