@@ -63,15 +63,22 @@ fn rename_board(state: State<AppState>, id: String, title: String) -> Result<(),
     db::rename_board(&conn, &id, &title, now_ms())
 }
 
+/// 库删除成功之后才删这块板的媒体目录。删库失败（最后一张、板不存在）不动媒体。
+/// 媒体目录删失败只留孤儿目录，不把已经删掉的板救回来。
+pub fn remove_board(database: &Db, id: &str) -> Result<(), String> {
+    let result = {
+        let conn = database.lock();
+        db::delete_board(&conn, id)
+    };
+    if result.is_ok() {
+        media::delete_board_media(&database.data_dir, id).ok();
+    }
+    result
+}
+
 #[tauri::command]
 fn delete_board(state: State<AppState>, id: String) -> Result<(), String> {
-    let result = {
-        let conn = state.db.lock();
-        db::delete_board(&conn, &id)
-    };
-    // 库删成功后再删媒体目录；失败也不回滚库，留个孤儿目录比丢数据安全
-    media::delete_board_media(&state.db.data_dir, &id).ok();
-    result
+    remove_board(&state.db, &id)
 }
 
 #[tauri::command]
@@ -731,25 +738,54 @@ fn send_message(
     Ok(serde_json::json!({ "taskNodeId": task_node_id, "wakeState": "queued" }))
 }
 
-#[tauri::command]
-fn cancel_task(state: State<AppState>, task_id: String) -> Result<(), String> {
-    let conn = state.db.lock();
-    conn.execute(
-        "UPDATE tasks SET status='cancelled', wake_state='queued', updated_at=?2 WHERE id=?1",
-        rusqlite::params![task_id, now_ms()],
-    )
+fn touch_task(
+    conn: &rusqlite::Connection,
+    task_id: &str,
+    board_id: Option<&str>,
+    sql_status: &str,
+) -> Result<(), String> {
+    let now = now_ms();
+    let n = match board_id {
+        Some(board_id) => conn.execute(
+            &format!(
+                "UPDATE tasks SET status=?2, error=NULL, wake_state='queued', updated_at=?3
+                 WHERE id=?1 AND board_id=?4"
+            ),
+            rusqlite::params![task_id, sql_status, now, board_id],
+        ),
+        None => conn.execute(
+            &format!(
+                "UPDATE tasks SET status=?2, error=NULL, wake_state='queued', updated_at=?3
+                 WHERE id=?1"
+            ),
+            rusqlite::params![task_id, sql_status, now],
+        ),
+    }
     .map_err(|e| e.to_string())?;
+    if n == 0 {
+        return Err("任务不存在".into());
+    }
     Ok(())
 }
 
 #[tauri::command]
-fn retry_task(state: State<AppState>, task_id: String) -> Result<serde_json::Value, String> {
+fn cancel_task(
+    state: State<AppState>,
+    task_id: String,
+    board_id: Option<String>,
+) -> Result<(), String> {
     let conn = state.db.lock();
-    conn.execute(
-        "UPDATE tasks SET status='pending', error=NULL, wake_state='queued', updated_at=?2 WHERE id=?1",
-        rusqlite::params![task_id, now_ms()],
-    )
-    .map_err(|e| e.to_string())?;
+    touch_task(&conn, &task_id, board_id.as_deref(), "cancelled")
+}
+
+#[tauri::command]
+fn retry_task(
+    state: State<AppState>,
+    task_id: String,
+    board_id: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let conn = state.db.lock();
+    touch_task(&conn, &task_id, board_id.as_deref(), "pending")?;
     Ok(serde_json::json!({ "wakeState": "queued" }))
 }
 

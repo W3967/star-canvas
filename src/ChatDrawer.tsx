@@ -116,6 +116,7 @@ function kindIcon(kind: CanvasNode["kind"]): string {
 
 export function ChatDrawer({
   open,
+  boardId,
   onClose,
   nodes,
   selectedNodes,
@@ -123,6 +124,7 @@ export function ChatDrawer({
   onNotice,
 }: {
   open: boolean;
+  boardId: string | null;
   onClose: () => void;
   nodes: CanvasNode[];
   selectedNodes: CanvasNode[];
@@ -130,9 +132,12 @@ export function ChatDrawer({
   onNotice: (text: string, tone?: "info" | "error") => void;
 }) {
   const queryClient = useQueryClient();
+  const boardIdRef = useRef(boardId);
+  boardIdRef.current = boardId;
   const conversation = useQuery({
-    queryKey: ["conversation"],
-    queryFn: () => api.getConversation({}),
+    queryKey: ["conversation", boardId],
+    queryFn: () => api.getConversation({ boardId: boardId as string }),
+    enabled: Boolean(boardId),
     refetchInterval: open ? 3500 : false,
   });
   const messages = useMemo(
@@ -156,32 +161,44 @@ export function ChatDrawer({
     null,
   );
   const [sendError, setSendError] = useState("");
+  useEffect(() => {
+    setText("");
+    setRefs([]);
+    setMention(null);
+    setSendError("");
+  }, [boardId]);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const nearBottomRef = useRef(true);
 
-  const invalidateAll = () => {
-    void queryClient.invalidateQueries({ queryKey: ["conversation"] });
-    void queryClient.invalidateQueries({ queryKey: ["board"] });
+  const invalidateAll = (targetBoardId: string) => {
+    void queryClient.invalidateQueries({ queryKey: ["conversation", targetBoardId] });
+    void queryClient.invalidateQueries({ queryKey: ["board", targetBoardId] });
   };
 
   const sendMutation = useMutation({
-    mutationFn: () =>
-      api.sendMessage({
-        body: text.trim(),
-        refNodeIds: refs,
-        mode,
-        ratio,
-        count,
-        durationTier,
-        wake: true,
-      }),
+    mutationFn: () => {
+      const targetBoardId = boardIdRef.current;
+      if (!targetBoardId) throw new Error("还没有打开画布");
+      return api
+        .sendMessage({
+          boardId: targetBoardId,
+          body: text.trim(),
+          refNodeIds: refs,
+          mode,
+          ratio,
+          count,
+          durationTier,
+          wake: true,
+        })
+        .then((result) => ({ ...result, boardId: targetBoardId }));
+    },
     onSuccess: (result) => {
       setText("");
       setRefs([]);
       setMention(null);
       setSendError("");
-      invalidateAll();
+      invalidateAll(result.boardId);
       if (result.taskNodeId) {
         onNotice(
           result.wakeState === "notified"
@@ -197,18 +214,28 @@ export function ChatDrawer({
   });
 
   const cancelMutation = useMutation({
-    mutationFn: (taskId: string) => api.cancelTask({ taskId }),
-    onSuccess: () => {
-      invalidateAll();
+    mutationFn: (taskId: string) => {
+      const targetBoardId = boardIdRef.current;
+      if (!targetBoardId) throw new Error("还没有打开画布");
+      return api.cancelTask({ boardId: targetBoardId, taskId }).then(() => targetBoardId);
+    },
+    onSuccess: (targetBoardId) => {
+      invalidateAll(targetBoardId);
       onNotice("任务已取消");
     },
     onError: (error) => onNotice(`取消失败:${error.message}`, "error"),
   });
 
   const retryMutation = useMutation({
-    mutationFn: (taskId: string) => api.retryTask({ taskId, wake: true }),
+    mutationFn: (taskId: string) => {
+      const targetBoardId = boardIdRef.current;
+      if (!targetBoardId) throw new Error("还没有打开画布");
+      return api
+        .retryTask({ boardId: targetBoardId, taskId, wake: true })
+        .then((result) => ({ ...result, boardId: targetBoardId }));
+    },
     onSuccess: (result) => {
-      invalidateAll();
+      invalidateAll(result.boardId);
       onNotice(
         result.wakeState === "notified"
           ? "已重新排队并通知未晞,新结果另落节点"
