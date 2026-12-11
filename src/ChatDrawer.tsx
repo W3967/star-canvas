@@ -12,6 +12,7 @@ import {
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { FIELDS } from "./lib/fields";
 import { api, type ApiResponse } from "./api";
+import { shouldClearComposer } from "./keepDraft";
 import { PRESET_ASSETS } from "./presets";
 
 type Board = ApiResponse<typeof api, "getBoard">;
@@ -161,6 +162,10 @@ export function ChatDrawer({
     null,
   );
   const [sendError, setSendError] = useState("");
+  const textRef = useRef(text);
+  const refsRef = useRef(refs);
+  textRef.current = text;
+  refsRef.current = refs;
   useEffect(() => {
     setText("");
     setRefs([]);
@@ -180,23 +185,36 @@ export function ChatDrawer({
     mutationFn: () => {
       const targetBoardId = boardIdRef.current;
       if (!targetBoardId) throw new Error("还没有打开画布");
+      const sentText = textRef.current;
+      const sentRefs = refsRef.current.slice();
       return api
         .sendMessage({
           boardId: targetBoardId,
-          body: text.trim(),
-          refNodeIds: refs,
+          body: sentText.trim(),
+          refNodeIds: sentRefs,
           mode,
           ratio,
           count,
           durationTier,
           wake: true,
         })
-        .then((result) => ({ ...result, boardId: targetBoardId }));
+        .then((result) => ({ ...result, boardId: targetBoardId, sentText, sentRefs }));
     },
     onSuccess: (result) => {
-      setText("");
-      setRefs([]);
-      setMention(null);
+      if (
+        shouldClearComposer({
+          currentBoardId: boardIdRef.current,
+          sentBoardId: result.boardId,
+          currentText: textRef.current,
+          sentText: result.sentText,
+          currentRefs: refsRef.current,
+          sentRefs: result.sentRefs,
+        })
+      ) {
+        setText("");
+        setRefs([]);
+        setMention(null);
+      }
       setSendError("");
       invalidateAll(result.boardId);
       if (result.taskNodeId) {

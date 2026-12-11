@@ -10,7 +10,7 @@
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 /// 迁移脚本按版本顺序排列，索引 i 对应 user_version = i+1。
 /// 规矩：已发布的脚本永不修改，只能追加新版本。
@@ -114,8 +114,10 @@ CREATE INDEX idx_messages_board ON messages(board_id);
 "#,
 ];
 
+/// 连接包在 Arc 里，命令可以把它交给工作线程，不必占着主线程。
+#[derive(Clone)]
 pub struct Db {
-    conn: Mutex<Connection>,
+    conn: Arc<Mutex<Connection>>,
     pub data_dir: PathBuf,
 }
 
@@ -140,7 +142,7 @@ impl Db {
         let conn = open_conn(&data_dir.join("star-canvas.sqlite3"))?;
         migrate(&conn)?;
         Ok(Self {
-            conn: Mutex::new(conn),
+            conn: Arc::new(Mutex::new(conn)),
             data_dir: data_dir.to_path_buf(),
         })
     }

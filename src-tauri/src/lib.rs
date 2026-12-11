@@ -634,9 +634,12 @@ fn update_group(
 
 // --- 对话与任务（P003 只做落库；真实生成通道在 P006/P007）------------------
 
+/// 异步命令走 Tauri 的 async 运行时，不占主线程。
+/// HTTP 是阻塞的 ureq，放进 spawn_blocking，避免卡住异步运行时。
+/// 数据库锁只在读上下文和写回复时拿，请求期间不持有（见 chat::send_chat）。
 #[tauri::command]
-fn send_message(
-    state: State<AppState>,
+async fn send_message(
+    state: State<'_, AppState>,
     board_id: String,
     body: String,
     ref_node_ids: Vec<String>,
@@ -646,27 +649,34 @@ fn send_message(
     duration_tier: String,
     wake: bool,
 ) -> Result<serde_json::Value, String> {
-    let _ = wake;
-    if mode == "chat" {
-        // 文本通道。图片/视频仍走下面的排队，不假装在生成。
-        return chat::send_chat(
-            &state.db,
-            &board_id,
-            &body,
-            &ref_node_ids,
-            &chat::ChatConfig::from_env(),
-        );
-    }
-    enqueue_media_message(
-        &state.db,
-        &board_id,
-        &body,
-        &ref_node_ids,
-        &mode,
-        &ratio,
-        count,
-        &duration_tier,
-    )
+    let db = state.db.clone();
+    drop(state);
+    tauri::async_runtime::spawn_blocking(move || {
+        let _ = wake;
+        if mode == "chat" {
+            // 文本通道。图片/视频仍走下面的排队，不假装在生成。
+            chat::send_chat(
+                &db,
+                &board_id,
+                &body,
+                &ref_node_ids,
+                &chat::ChatConfig::from_env(),
+            )
+        } else {
+            enqueue_media_message(
+                &db,
+                &board_id,
+                &body,
+                &ref_node_ids,
+                &mode,
+                &ratio,
+                count,
+                &duration_tier,
+            )
+        }
+    })
+    .await
+    .map_err(|err| format!("发送被中断: {err}"))?
 }
 
 /// 图片/视频只建 pending 任务，wake_state 保持 queued。P007 才接生图。
