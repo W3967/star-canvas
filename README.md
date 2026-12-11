@@ -19,7 +19,7 @@ Windows 桌面 App（Tauri 2 + React + SQLite）。界面与「Muse 空间版」
 | P004 | 节点系统 + 媒体 GC（回收站式延迟删除） | ✅ 已验收（拖放/粘贴/视频返工后复验） |
 | **P005** | **模板板导入：设定集压缩包 → S1–S12 板 + 锁定清单 + 血缘连线** | ⏳ **待验收** |
 | **P005B** | **多画布：新建 / 切换 / 重命名 / 删除，与空间版对齐**（[记录](docs/P005B-多画布记录.md)） | ⏳ **待验收** |
-| P006 | 对话抽屉接 DeepSeek 文本通道 | 未开始 |
+| **P006** | **对话抽屉接 DeepSeek 文本通道**（[记录](docs/P006-对话通道记录.md)） | ⏳ **待验收** |
 | P007 | 百炼万相生图通道 + 任务队列 + 费用护栏 | 未开始 |
 | P008 | 一致性清单定稿纪律 + 用量统计 + 设置页 | 未开始 |
 
@@ -51,7 +51,7 @@ Rust 侧测试：
 
 ```bash
 cd src-tauri
-cargo test --test data_layer        # 18 个：数据层 / GC / 模板板 / 多画布
+cargo test --test data_layer        # 22 个：数据层 / GC / 模板板 / 多画布 / DeepSeek 文本
 ```
 
 > **环境坑**：`cargo` 不在当前 shell 的 PATH 里时，先
@@ -81,6 +81,8 @@ src-tauri/
   src/gc.rs         删节点与撤销时的媒体回收
   src/backup.rs     备份 zip 导入导出 + 留底
   src/preset.rs     设定集 zip → S1–S12 模板板（P005）
+  src/secrets.rs    DeepSeek 密钥落盘加密（P006，明文不进前端）
+  src/chat.rs       对话模式的 DeepSeek 文本请求（P006）
   src/lib.rs        窗口/托盘/单实例 + invoke 命令
   tests/data_layer.rs
 docs/               每张卡的记录 + 源码通读笔记

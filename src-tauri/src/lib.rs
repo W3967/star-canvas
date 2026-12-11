@@ -6,10 +6,12 @@
 //
 // 红线：Rust 侧永远不向外暴露 API Key；生成请求由 Rust 发（P007）。
 pub mod backup;
+pub mod chat;
 pub mod db;
 pub mod gc;
 pub mod media;
 pub mod preset;
+pub mod secrets;
 
 use base64::Engine as _;
 use db::{
@@ -632,9 +634,12 @@ fn update_group(
 
 // --- 对话与任务（P003 只做落库；真实生成通道在 P006/P007）------------------
 
+/// 异步命令走 Tauri 的 async 运行时，不占主线程。
+/// HTTP 是阻塞的 ureq，放进 spawn_blocking，避免卡住异步运行时。
+/// 数据库锁只在读上下文和写回复时拿，请求期间不持有（见 chat::send_chat）。
 #[tauri::command]
-fn send_message(
-    state: State<AppState>,
+async fn send_message(
+    state: State<'_, AppState>,
     board_id: String,
     body: String,
     ref_node_ids: Vec<String>,
@@ -644,26 +649,63 @@ fn send_message(
     duration_tier: String,
     wake: bool,
 ) -> Result<serde_json::Value, String> {
-    let conn = state.db.lock();
+    let db = state.db.clone();
+    drop(state);
+    tauri::async_runtime::spawn_blocking(move || {
+        let _ = wake;
+        if mode == "chat" {
+            // 文本通道。图片/视频仍走下面的排队，不假装在生成。
+            chat::send_chat(
+                &db,
+                &board_id,
+                &body,
+                &ref_node_ids,
+                &chat::ChatConfig::from_env(),
+            )
+        } else {
+            enqueue_media_message(
+                &db,
+                &board_id,
+                &body,
+                &ref_node_ids,
+                &mode,
+                &ratio,
+                count,
+                &duration_tier,
+            )
+        }
+    })
+    .await
+    .map_err(|err| format!("发送被中断: {err}"))?
+}
+
+/// 图片/视频只建 pending 任务，wake_state 保持 queued。P007 才接生图。
+pub fn enqueue_media_message(
+    database: &Db,
+    board_id: &str,
+    body: &str,
+    ref_node_ids: &[String],
+    mode: &str,
+    ratio: &str,
+    count: i64,
+    duration_tier: &str,
+) -> Result<serde_json::Value, String> {
+    let conn = database.lock();
     let now = now_ms();
     let message_id = new_id();
     db::upsert_message(
         &conn,
         &ChatMessage {
             id: message_id.clone(),
-            board_id: board_id.clone(),
+            board_id: board_id.to_string(),
             role: "user".into(),
-            body: body.clone(),
+            body: body.to_string(),
             created_at: now,
-            ref_node_ids: ref_node_ids.clone(),
+            ref_node_ids: ref_node_ids.to_vec(),
             result_node_ids: vec![],
             task_id: None,
         },
     )?;
-
-    if mode == "chat" {
-        return Ok(serde_json::json!({ "taskNodeId": null, "wakeState": "queued" }));
-    }
 
     let task_node_id = new_id();
     let max_z: i64 = conn
@@ -675,10 +717,10 @@ fn send_message(
         .map_err(|e| e.to_string())?;
     let task_node = CanvasNode {
         id: task_node_id.clone(),
-        board_id: board_id.clone(),
+        board_id: board_id.to_string(),
         kind: "task".into(),
         title: body.chars().take(40).collect::<String>(),
-        body: body.clone(),
+        body: body.to_string(),
         status: None,
         x: 0.0, y: 0.0,
         w: if mode == "video" { 300.0 } else { 280.0 },
@@ -697,12 +739,12 @@ fn send_message(
         locked: false,
         pin_color: None,
         task_id: None,
-        prompt: Some(body.clone()),
-        ratio: Some(ratio.clone()),
-        ref_node_ids: ref_node_ids.clone(),
+        prompt: Some(body.to_string()),
+        ratio: Some(ratio.to_string()),
+        ref_node_ids: ref_node_ids.to_vec(),
         checklist: None,
         duration_sec: if mode == "video" {
-            Some(match duration_tier.as_str() { "short" => 5.0, "long" => 15.0, _ => 10.0 })
+            Some(match duration_tier { "short" => 5.0, "long" => 15.0, _ => 10.0 })
         } else { None },
         poster_blob_key: None,
         generated_at: None,
@@ -714,27 +756,26 @@ fn send_message(
         &conn,
         &GenTask {
             id: task_id.clone(),
-            board_id: board_id.clone(),
+            board_id: board_id.to_string(),
             task_node_id: Some(task_node_id.clone()),
             status: "pending".into(),
             // 永远 queued：P003 没有任何生成通道，不许假装"已通知"
             wake_state: "queued".into(),
             media_type: if mode == "video" { "video".into() } else { "image".into() },
-            ratio: Some(ratio),
-            duration_tier: if mode == "video" { Some(duration_tier) } else { None },
+            ratio: Some(ratio.to_string()),
+            duration_tier: if mode == "video" { Some(duration_tier.to_string()) } else { None },
             count,
-            ref_node_ids: ref_node_ids.clone(),
+            ref_node_ids: ref_node_ids.to_vec(),
             result_node_ids: vec![],
             error: None,
             created_at: now,
             updated_at: now,
         },
     )?;
-    let _ = wake;
     for from in ref_node_ids {
-        db::create_edge(&conn, &board_id, &from, &task_node_id, "参考")?;
+        db::create_edge(&conn, board_id, from, &task_node_id, "参考")?;
     }
-    db::touch_board(&conn, &board_id, now)?;
+    db::touch_board(&conn, board_id, now)?;
     Ok(serde_json::json!({ "taskNodeId": task_node_id, "wakeState": "queued" }))
 }
 
@@ -898,6 +939,8 @@ pub fn run() {
                 .app_data_dir()
                 .map_err(|e| format!("取应用数据目录失败: {e}"))?;
             let database = Db::open(&data_dir)?;
+            // 环境变量里的 DeepSeek 密钥封存后从进程环境去掉，不进日志、不进前端。
+            secrets::seal_from_env(&data_dir);
             // 启动时清掉回收站里超过 7 天的媒体（P004）
             let pruned = gc::startup_prune(&data_dir);
             if pruned > 0 {
