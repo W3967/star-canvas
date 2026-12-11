@@ -1052,6 +1052,99 @@ fn preset_import_prefers_assets_and_accepts_zip_root() {
     );
 }
 
+/// 文件落位中途失败时，库行和媒体字节都与导入前一致。第一次导入和覆盖再导入都要退回去。
+#[test]
+fn preset_promote_failure_leaves_board_and_media_unchanged() {
+    let (dir, database, board) = open_board("preset-rollback");
+    let zip_path = dir.join("sheet.zip");
+    build_sheet_zip(&zip_path, "assets/", &layout_sizes());
+
+    {
+        let conn = database.lock();
+        let before_board = serde_json::to_value(db::get_board_data(&conn, &board).unwrap()).unwrap();
+        let before_media = media_snapshot(&dir);
+        let err = preset::import_character_sheet_fail_promote_after(
+            &conn, &dir, &board, &zip_path, 3,
+        )
+        .unwrap_err();
+        assert!(err.contains("文件落位失败"), "{err}");
+        let after_board = serde_json::to_value(db::get_board_data(&conn, &board).unwrap()).unwrap();
+        assert_eq!(before_board, after_board, "第一次导入失败不能写入节点");
+        assert_eq!(media_snapshot(&dir), before_media, "第一次导入失败不能留下媒体");
+        assert!(
+            !dir_has_sidecar(&dir),
+            "失败后不能留下 .importing 或 .preset-bak"
+        );
+    }
+
+    {
+        let conn = database.lock();
+        preset::import_character_sheet(&conn, &dir, &board, &zip_path).unwrap();
+        db::upsert_node(&conn, &sample_node(&board, "user-extra", "用户自己的图")).unwrap();
+        let media = dir.join("media").join(&board);
+        fs::create_dir_all(&media).unwrap();
+        fs::write(media.join("user-extra.png"), b"keep-these-bytes").unwrap();
+        db::upsert_message(
+            &conn,
+            &ChatMessage {
+                id: "msg-keep".into(),
+                board_id: board.clone(),
+                role: "user".into(),
+                body: "还在".into(),
+                created_at: 7,
+                ref_node_ids: vec![],
+                result_node_ids: vec![],
+                task_id: None,
+            },
+        )
+        .unwrap();
+
+        let before_board = serde_json::to_value(db::get_board_data(&conn, &board).unwrap()).unwrap();
+        let before_talk = serde_json::to_value(db::get_conversation(&conn, &board).unwrap()).unwrap();
+        let before_media = media_snapshot(&dir);
+        assert!(before_media.iter().any(|(path, bytes)| {
+            path.ends_with("user-extra.png") && bytes == b"keep-these-bytes"
+        }));
+        assert!(before_media.iter().any(|(path, _)| path.ends_with("preset-s1.png")));
+
+        let err = preset::import_character_sheet_fail_promote_after(
+            &conn, &dir, &board, &zip_path, 3,
+        )
+        .unwrap_err();
+        assert!(err.contains("文件落位失败"), "{err}");
+        let after_board = serde_json::to_value(db::get_board_data(&conn, &board).unwrap()).unwrap();
+        let after_talk = serde_json::to_value(db::get_conversation(&conn, &board).unwrap()).unwrap();
+        assert_eq!(before_board, after_board, "再导入失败要把节点原样留下");
+        assert_eq!(before_talk, after_talk, "再导入失败不能动对话");
+        assert_eq!(media_snapshot(&dir), before_media, "再导入失败要把原图字节原样留下");
+        assert!(!dir_has_sidecar(&dir), "失败后不能留下 .importing 或 .preset-bak");
+    }
+}
+
+fn media_snapshot(dir: &Path) -> Vec<(String, Vec<u8>)> {
+    let mut files = walk_files(&dir.join("media"));
+    files.extend(walk_files(&dir.join("trash")));
+    files.sort();
+    files
+        .into_iter()
+        .map(|path| {
+            let rel = path
+                .strip_prefix(dir)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
+            (rel, fs::read(&path).unwrap())
+        })
+        .collect()
+}
+
+fn dir_has_sidecar(dir: &Path) -> bool {
+    walk_files(dir).into_iter().any(|path| {
+        let name = path.file_name().unwrap().to_string_lossy();
+        name.ends_with(".importing") || name.ends_with(".preset-bak")
+    })
+}
+
 fn walk_files(root: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let Ok(entries) = fs::read_dir(root) else {

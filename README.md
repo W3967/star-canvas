@@ -51,7 +51,7 @@ Rust 侧测试：
 
 ```bash
 cd src-tauri
-cargo test --test data_layer        # 15 个：数据层 / GC / 模板板导入
+cargo test --test data_layer        # 16 个：数据层 / GC / 模板板导入
 ```
 
 > **环境坑**：`cargo` 不在当前 shell 的 PATH 里时，先
