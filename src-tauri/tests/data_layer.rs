@@ -5,16 +5,15 @@
 //   2. 杀进程重开数据完整（用"关连接再新开"等价模拟进程重启）
 //   3. 迁移前后表结构 diff
 use star_canvas_lib::backup;
-use star_canvas_lib::db::{
-    self, CanvasEdge, CanvasGroup, CanvasNode, Db,
-};
+use star_canvas_lib::db::{self, CanvasEdge, CanvasGroup, CanvasNode, ChatMessage, Db, GenTask};
+use star_canvas_lib::preset;
+use std::collections::HashMap;
 use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 
 fn tmp_dir(tag: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "star-canvas-test-{tag}-{}",
-        std::process::id()
-    ));
+    let dir = std::env::temp_dir().join(format!("star-canvas-test-{tag}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     dir
@@ -85,7 +84,9 @@ fn migration_creates_six_tables_with_expected_columns() {
     }
 
     // 索引与外键开关
-    let fk: i64 = conn.query_row("PRAGMA foreign_keys", [], |r| r.get(0)).unwrap();
+    let fk: i64 = conn
+        .query_row("PRAGMA foreign_keys", [], |r| r.get(0))
+        .unwrap();
     assert_eq!(fk, 1, "外键必须开启，删板才能级联");
 }
 
@@ -242,7 +243,12 @@ fn backup_roundtrip_is_lossless() {
 
     // 媒体文件也要回来
     let png = database.data_dir.join("media").join("b1").join("bn1.png");
-    let webp = database.data_dir.join("media").join("b1").join("thumb").join("bn1.webp");
+    let webp = database
+        .data_dir
+        .join("media")
+        .join("b1")
+        .join("thumb")
+        .join("bn1.webp");
     assert_eq!(fs::read(png).unwrap(), b"PNGDATA-0123456789");
     assert_eq!(fs::read(webp).unwrap(), b"WEBP-0123");
 }
@@ -318,7 +324,10 @@ fn restore_board_accepts_snapshot_without_board_id() {
                 board_id: board_id.into(),
                 title: "组".into(),
                 color: "#9b8cf2".into(),
-                x: 0.0, y: 0.0, w: 10.0, h: 10.0,
+                x: 0.0,
+                y: 0.0,
+                w: 10.0,
+                h: 10.0,
                 items: vec!["r1".into()],
             },
         )
@@ -398,7 +407,11 @@ fn gc_trashes_media_on_delete_and_restores_on_undo() {
         "原图应进回收站"
     );
     assert!(
-        dir.join("trash").join(board_id).join("thumb").join("gn1.webp").exists(),
+        dir.join("trash")
+            .join(board_id)
+            .join("thumb")
+            .join("gn1.webp")
+            .exists(),
         "缩略图应进回收站"
     );
     {
@@ -482,24 +495,35 @@ fn trash_prune_removes_only_expired_files() {
     assert!(fresh.exists(), "新的必须保留");
 }
 
-/// 用 PowerShell 改 mtime 太重，这里用 std 的一个小技巧：
-/// 先写文件，再把它的 modified 时间往前调 —— Rust std 没有直接 API，
-/// 所以退一步：把文件名当作"已经过期"的标记，改用系统命令。
-fn filetime_set(path: &std::path::Path, _time: std::time::SystemTime) {
-    // Windows 上调用 PowerShell 改 LastWriteTime
-    let _ = std::process::Command::new("powershell")
-        .args([
-            "-NoProfile",
-            "-Command",
-            &format!(
-                "(Get-Item -LiteralPath '{}').LastWriteTime = (Get-Date).AddDays(-10)",
-                path.display()
-            ),
-        ])
-        .output();
+/// Rust std 没有改 mtime 的 API。Windows 用 PowerShell，其它系统用 GNU touch。
+fn filetime_set(path: &std::path::Path, time: std::time::SystemTime) {
+    if cfg!(windows) {
+        let _ = std::process::Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-Command",
+                &format!(
+                    "(Get-Item -LiteralPath '{}').LastWriteTime = (Get-Date).AddDays(-10)",
+                    path.display()
+                ),
+            ])
+            .output();
+        return;
+    }
+    let secs = time
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let stamp = format!("@{secs}");
+    let status = std::process::Command::new("touch")
+        .args(["-d", &stamp, &path.display().to_string()])
+        .status()
+        .expect("touch 应存在");
+    assert!(status.success(), "touch 没能把 mtime 拨到过去");
 }
 
-/// 缩略图生成：尺寸不超过 720，且能解码回来。#[test]
+/// 缩略图生成：尺寸不超过 720，且能解码回来。
+#[test]
 fn thumbnail_is_capped_and_decodable() {
     // 造一张 1600x1200 的 PNG
     let img = image::RgbImage::from_fn(1600, 1200, |x, y| {
@@ -513,4 +537,533 @@ fn thumbnail_is_capped_and_decodable() {
     let decoded = image::load_from_memory(&thumb).unwrap();
     assert!(decoded.width() <= 720 && decoded.height() <= 720);
     assert!(thumb.len() < png.len(), "缩略图应比原图小");
+}
+
+// --- P005 模板板导入 -------------------------------------------------------
+
+const SHEET_FILES: &[&str] = &[
+    "S1_half.png",
+    "S2_full.png",
+    "S3_turnaround.png",
+    "S4_faces.png",
+    "S5_winter.png",
+    "S6_indoor.png",
+    "S7_indoor_bust.png",
+    "S8_gothic.png",
+    "S9_gothic_kneel.png",
+    "S10_detail_clothing.png",
+    "S11_detail_accessories.png",
+    "S12_detail_eyes.png",
+];
+
+const LABEL_BODY: &str = "\
+S1 半身主图是唯一外形基准。\n\
+S2 全身 · S3 三视图 · S4 表情 —— 参考 S1。\n\
+S5–S9 服装差分 —— 参考 S1 的脸与 S2 的比例。\n\
+S10–S12 局部拆解 —— 参考 S1 的发饰、服饰与眼部。";
+
+fn png_bytes(w: u32, h: u32, color: [u8; 3]) -> Vec<u8> {
+    let image = image::RgbImage::from_pixel(w, h, image::Rgb(color));
+    let mut buf = Vec::new();
+    image
+        .write_to(&mut std::io::Cursor::new(&mut buf), image::ImageFormat::Png)
+        .unwrap();
+    buf
+}
+
+fn write_zip(path: &Path, files: &[(String, Vec<u8>)]) {
+    let file = fs::File::create(path).unwrap();
+    let mut zip = zip::ZipWriter::new(file);
+    let opts = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
+    for (name, bytes) in files {
+        zip.start_file(name, opts).unwrap();
+        zip.write_all(bytes).unwrap();
+    }
+    zip.finish().unwrap();
+}
+
+/// `sizes` 与 SHEET_FILES 一一对应。返回文件名 → 原始 PNG 字节，方便核对原图没被重编码。
+fn build_sheet_zip(path: &Path, prefix: &str, sizes: &[(u32, u32)]) -> HashMap<String, Vec<u8>> {
+    assert_eq!(sizes.len(), SHEET_FILES.len());
+    let mut files = Vec::new();
+    let mut by_name = HashMap::new();
+    for (name, &(w, h)) in SHEET_FILES.iter().zip(sizes) {
+        let bytes = png_bytes(w, h, [30, 60, 90]);
+        by_name.insert((*name).to_string(), bytes.clone());
+        files.push((format!("{prefix}{name}"), bytes));
+    }
+    files.push((
+        "ranmiki-character-sheet-main/README.md".into(),
+        b"# not an image".to_vec(),
+    ));
+    write_zip(path, &files);
+    by_name
+}
+
+fn layout_sizes() -> Vec<(u32, u32)> {
+    vec![
+        (100, 100),
+        (50, 100),
+        (2000, 1000),
+        (100, 100),
+        (100, 100),
+        (100, 100),
+        (100, 100),
+        (100, 100),
+        (100, 100),
+        (100, 100),
+        (100, 100),
+        (200, 40),
+    ]
+}
+
+fn open_board(tag: &str) -> (PathBuf, Db, String) {
+    let dir = tmp_dir(tag);
+    let database = Db::open(&dir).unwrap();
+    let id = format!("board-{tag}");
+    {
+        let conn = database.lock();
+        db::create_board(&conn, &id, "测试板", 1).unwrap();
+    }
+    (dir, database, id)
+}
+
+fn node<'a>(data: &'a db::BoardData, id: &str) -> &'a CanvasNode {
+    data.nodes
+        .iter()
+        .find(|node| node.id == id)
+        .unwrap_or_else(|| panic!("缺少节点 {id}"))
+}
+
+fn group<'a>(data: &'a db::BoardData, title: &str) -> &'a CanvasGroup {
+    data.groups
+        .iter()
+        .find(|group| group.title == title)
+        .unwrap_or_else(|| panic!("缺少分组 {title}"))
+}
+
+/// GitHub「Download ZIP」那种多一层目录 + assets/ 的压缩包，导入后是 14 节点、5 组、12 条线。
+#[test]
+fn preset_import_builds_fourteen_nodes_five_groups_and_lineage() {
+    let (dir, database, board) = open_board("preset-layout");
+    let zip_path = dir.join("sheet.zip");
+    let payloads = build_sheet_zip(
+        &zip_path,
+        "ranmiki-character-sheet-main/assets/",
+        &layout_sizes(),
+    );
+    {
+        let conn = database.lock();
+        preset::import_character_sheet(&conn, &dir, &board, &zip_path).unwrap();
+        let data = db::get_board_data(&conn, &board).unwrap();
+
+        assert_eq!(data.nodes.len(), 14, "12 图 + 锁定清单 + 设定集文本");
+        assert_eq!(data.edges.len(), 12, "11 条参考 + 1 条锁定");
+        assert_eq!(data.groups.len(), 5);
+
+        let s1 = node(&data, "preset-s1");
+        assert_eq!(s1.title, "S1 半身主图 · 基准");
+        assert_eq!(s1.status.as_deref(), Some("baseline"));
+        assert_eq!(s1.preset_key.as_deref(), Some("s1"));
+        assert_eq!(s1.natural_w, Some(100));
+        assert_eq!(s1.natural_h, Some(100));
+        assert_eq!(s1.w, 260.0);
+        assert_eq!(s1.h, 294.0);
+        assert_eq!(s1.x, 30.0);
+        assert_eq!(s1.y, 570.0);
+        assert_eq!(s1.orig_filename.as_deref(), Some("S1_half.png"));
+        assert_eq!(s1.mime.as_deref(), Some("image/png"));
+        assert!(!s1.locked);
+
+        let s2 = node(&data, "preset-s2");
+        assert_eq!(s2.status.as_deref(), Some("candidate"));
+        assert_eq!(s2.natural_w, Some(50));
+        assert_eq!(s2.natural_h, Some(100));
+        assert_eq!(s2.h, 554.0, "高度跟原图比例走，不写死");
+        assert_eq!(s2.x, 730.0);
+        assert_eq!(s2.y, 48.0);
+
+        let s3 = node(&data, "preset-s3");
+        assert_eq!(s3.natural_w, Some(2000));
+        assert_eq!(s3.natural_h, Some(1000));
+        assert_eq!(s3.h, 164.0);
+        assert_eq!(s3.x, 1026.0);
+        assert_eq!(s3.y, 48.0);
+        assert_eq!(node(&data, "preset-s4").x, 1322.0);
+
+        let s12 = node(&data, "preset-s12");
+        assert_eq!(s12.natural_w, Some(200));
+        assert_eq!(s12.natural_h, Some(40));
+        assert_eq!(s12.h, 86.0);
+        assert!(s12.h < node(&data, "preset-s10").h);
+
+        let label = node(&data, "preset-label");
+        assert_eq!(label.kind, "text");
+        assert_eq!(label.title, "S1–S12 设定集 · v1.3.1");
+        assert_eq!(label.body, LABEL_BODY);
+        assert!(label.preset_key.is_none());
+        assert_eq!(label.x, 30.0);
+        assert_eq!(label.y, 48.0);
+        assert_eq!(label.w, 340.0);
+        assert_eq!(label.h, 150.0);
+
+        let checklist = node(&data, "preset-checklist");
+        assert_eq!(checklist.title, "锁定清单 · 兰未晞");
+        assert!(checklist.body.contains("☐ 银白渐变紫发"));
+        assert!(checklist.body.contains("☐ 八芒星胸针"));
+        assert!(checklist.body.contains("☐ 右腕星光手链"));
+        assert!(checklist.body.contains("☐ 约7.5头身"));
+        assert_eq!(checklist.body.lines().count(), 8);
+        assert_eq!(checklist.x, 30.0);
+        assert_eq!(checklist.y, 234.0);
+        assert_eq!(checklist.w, 340.0);
+        assert_eq!(checklist.h, 300.0);
+        assert!(
+            checklist.checklist.is_none(),
+            "勾选状态是 P008，这里只放正文"
+        );
+
+        assert!(data.nodes.iter().all(|node| !node.title.contains("提示词")));
+
+        let base = group(&data, "基准与锁定");
+        assert_eq!(base.color, "#f2c572");
+        assert_eq!(base.x, 0.0);
+        assert_eq!(base.y, 0.0);
+        assert_eq!(base.w, 400.0);
+        assert_eq!(base.h, 894.0);
+        assert_eq!(
+            base.items,
+            vec!["preset-label", "preset-checklist", "preset-s1"]
+        );
+
+        let core = group(&data, "核心设定 S2–S4");
+        assert_eq!(core.color, "#9b8cf2");
+        assert_eq!(core.x, 700.0);
+        assert_eq!(core.y, 0.0);
+        assert_eq!(core.w, 912.0);
+        assert_eq!(core.h, 632.0);
+        assert_eq!(core.items, vec!["preset-s2", "preset-s3", "preset-s4"]);
+
+        let costume = group(&data, "服装差分 S5–S9");
+        assert_eq!(costume.color, "#7fb3e8");
+        assert_eq!(costume.x, 700.0);
+        assert_eq!(costume.y, 722.0);
+        assert_eq!(costume.w, 1504.0);
+        assert_eq!(costume.h, 372.0);
+        assert_eq!(node(&data, "preset-s5").x, 730.0);
+        assert_eq!(node(&data, "preset-s5").y, 770.0);
+        assert_eq!(node(&data, "preset-s9").x, 1914.0);
+        assert_eq!(node(&data, "preset-s9").y, 770.0);
+
+        let detail = group(&data, "局部拆解 S10–S12");
+        assert_eq!(detail.color, "#8fd0a8");
+        assert_eq!(detail.y, 1184.0);
+        assert!(detail.y > costume.y);
+        assert_eq!(node(&data, "preset-s12").x, 1322.0);
+        assert_eq!(node(&data, "preset-s12").y, 1232.0);
+
+        let results = group(&data, "生成结果");
+        assert_eq!(results.color, "#e79ec4");
+        assert_eq!(results.x, 2504.0);
+        assert!(results.x > core.x);
+        assert_eq!(results.w, 780.0);
+        assert_eq!(results.h, 540.0);
+        assert!(results.items.is_empty());
+        assert!(data
+            .nodes
+            .iter()
+            .all(|node| node.group_id.as_deref() != Some(&results.id)));
+
+        let refs: Vec<&CanvasEdge> = data
+            .edges
+            .iter()
+            .filter(|edge| edge.label == "参考")
+            .collect();
+        assert_eq!(refs.len(), 11);
+        for key in [
+            "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9", "s10", "s11", "s12",
+        ] {
+            assert!(
+                refs.iter().any(
+                    |edge| edge.from_id == "preset-s1" && edge.to_id == format!("preset-{key}")
+                ),
+                "S1 → {key} 应标「参考」"
+            );
+        }
+        let lock = data.edges.iter().find(|edge| edge.label == "锁定").unwrap();
+        assert_eq!(lock.from_id, "preset-checklist");
+        assert_eq!(lock.to_id, "preset-s1");
+    }
+
+    let original = dir.join("media").join(&board).join("preset-s1.png");
+    let thumb = dir
+        .join("media")
+        .join(&board)
+        .join("thumb")
+        .join("preset-s3.webp");
+    assert_eq!(fs::read(&original).unwrap(), payloads["S1_half.png"]);
+    let decoded = image::open(&thumb).unwrap();
+    assert_eq!(decoded.width(), 720);
+    assert_eq!(decoded.height(), 360);
+    assert!(
+        walk_files(&dir.join("media")).into_iter().all(|path| !path
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .ends_with(".importing")),
+        "成功后不应留下临时文件"
+    );
+}
+
+/// 再导一次不叠节点。板上已有的节点/分组被换掉，消息和任务记录还在。
+/// 坏压缩包在写库前失败，不会把已经导好的板清掉。
+#[test]
+fn preset_reimport_replaces_canvas_keeps_conversation_and_rejects_bad_zip() {
+    let (dir, database, board) = open_board("preset-again");
+    let zip_path = dir.join("sheet.zip");
+    build_sheet_zip(&zip_path, "assets/", &layout_sizes());
+    let user_blob = format!("{board}/user-extra.png");
+    {
+        let conn = database.lock();
+        preset::import_character_sheet(&conn, &dir, &board, &zip_path).unwrap();
+
+        let mut moved = sample_node(&board, "preset-s1", "S1 半身主图 · 基准");
+        moved.x = 9999.0;
+        db::upsert_node(&conn, &moved).unwrap();
+        db::upsert_node(&conn, &sample_node(&board, "user-extra", "用户自己的图")).unwrap();
+        db::upsert_group(
+            &conn,
+            &CanvasGroup {
+                id: "user-group".into(),
+                board_id: board.clone(),
+                title: "我的组".into(),
+                color: "#ffffff".into(),
+                x: 1.0,
+                y: 1.0,
+                w: 10.0,
+                h: 10.0,
+                items: vec!["user-extra".into()],
+            },
+        )
+        .unwrap();
+        let media = dir.join("media").join(&board);
+        fs::create_dir_all(&media).unwrap();
+        fs::write(media.join("user-extra.png"), b"user-bytes").unwrap();
+        db::upsert_message(
+            &conn,
+            &ChatMessage {
+                id: "msg-1".into(),
+                board_id: board.clone(),
+                role: "user".into(),
+                body: "别删我".into(),
+                created_at: 1,
+                ref_node_ids: vec![],
+                result_node_ids: vec![],
+                task_id: None,
+            },
+        )
+        .unwrap();
+        db::upsert_task(
+            &conn,
+            &GenTask {
+                id: "task-1".into(),
+                board_id: board.clone(),
+                task_node_id: Some("user-extra".into()),
+                status: "pending".into(),
+                wake_state: "queued".into(),
+                media_type: "image".into(),
+                ratio: Some("1:1".into()),
+                duration_tier: None,
+                count: 1,
+                ref_node_ids: vec![],
+                result_node_ids: vec![],
+                error: None,
+                created_at: 1,
+                updated_at: 1,
+            },
+        )
+        .unwrap();
+
+        preset::import_character_sheet(&conn, &dir, &board, &zip_path).unwrap();
+        let data = db::get_board_data(&conn, &board).unwrap();
+        assert_eq!(data.nodes.len(), 14);
+        assert_eq!(data.edges.len(), 12);
+        assert_eq!(data.groups.len(), 5);
+        assert_eq!(node(&data, "preset-s1").x, 30.0, "再导入把模板节点摆回原位");
+        assert!(data.nodes.iter().all(|node| node.id != "user-extra"));
+        assert!(data.groups.iter().all(|group| group.id != "user-group"));
+        let (messages, tasks) = db::get_conversation(&conn, &board).unwrap();
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].body, "别删我");
+        assert_eq!(tasks.len(), 1);
+        assert_eq!(tasks[0].id, "task-1");
+    }
+    let trashed = dir.join("trash").join(&user_blob);
+    assert!(trashed.is_file(), "被换掉的用户媒体应进回收站");
+    assert!(!dir.join("media").join(&user_blob).exists());
+
+    let bad = dir.join("bad.zip");
+    fs::write(&bad, b"this is not a zip").unwrap();
+    let conn = database.lock();
+    let err = preset::import_character_sheet(&conn, &dir, &board, &bad).unwrap_err();
+    assert!(err.contains("不是有效 zip"), "{err}");
+    let data = db::get_board_data(&conn, &board).unwrap();
+    assert_eq!(data.nodes.len(), 14, "坏包不能清掉已经导好的板");
+    assert_eq!(node(&data, "preset-s1").natural_w, Some(100));
+}
+
+#[test]
+fn preset_import_rejects_bad_archives_without_writing() {
+    let (dir, database, board) = open_board("preset-bad");
+    let conn = database.lock();
+
+    let missing_board =
+        preset::import_character_sheet(&conn, &dir, "no-such-board", &dir.join("missing.zip"))
+            .unwrap_err();
+    assert!(missing_board.contains("不存在"), "{missing_board}");
+
+    let not_zip = dir.join("not.zip");
+    fs::write(&not_zip, b"hello").unwrap();
+    let err = preset::import_character_sheet(&conn, &dir, &board, &not_zip).unwrap_err();
+    assert!(err.contains("不是有效 zip"), "{err}");
+
+    let mut sizes = layout_sizes();
+    sizes[6] = (8, 8);
+    let mut files = Vec::new();
+    for (name, &(w, h)) in SHEET_FILES.iter().zip(&sizes) {
+        if *name == "S7_indoor_bust.png" {
+            continue;
+        }
+        files.push((name.to_string(), png_bytes(w, h, [1, 2, 3])));
+    }
+    let missing = dir.join("missing.zip");
+    write_zip(&missing, &files);
+    let err = preset::import_character_sheet(&conn, &dir, &board, &missing).unwrap_err();
+    assert!(err.contains("S7_indoor_bust.png"), "{err}");
+
+    let mut slipped = files.clone();
+    slipped.push(("../escape.txt".into(), b"pwned".to_vec()));
+    slipped.push(("S7_indoor_bust.png".into(), png_bytes(8, 8, [1, 2, 3])));
+    let evil = dir.join("evil.zip");
+    write_zip(&evil, &slipped);
+    let err = preset::import_character_sheet(&conn, &dir, &board, &evil).unwrap_err();
+    assert!(err.contains("非法路径"), "{err}");
+    assert!(!dir.join("escape.txt").exists());
+    assert!(!dir.parent().unwrap().join("escape.txt").exists());
+
+    let mut garbage = Vec::new();
+    for name in SHEET_FILES {
+        let bytes = if *name == "S1_half.png" {
+            b"not a png".to_vec()
+        } else {
+            png_bytes(8, 8, [4, 5, 6])
+        };
+        garbage.push(((*name).to_string(), bytes));
+    }
+    let garbage_zip = dir.join("garbage.zip");
+    write_zip(&garbage_zip, &garbage);
+    let err = preset::import_character_sheet(&conn, &dir, &board, &garbage_zip).unwrap_err();
+    assert!(err.contains("S1_half.png"), "{err}");
+
+    let mut jpeg_files = Vec::new();
+    let jpeg = {
+        let image = image::RgbImage::from_pixel(8, 8, image::Rgb([9, 9, 9]));
+        let mut buf = Vec::new();
+        image
+            .write_to(
+                &mut std::io::Cursor::new(&mut buf),
+                image::ImageFormat::Jpeg,
+            )
+            .unwrap();
+        buf
+    };
+    for name in SHEET_FILES {
+        let bytes = if *name == "S1_half.png" {
+            jpeg.clone()
+        } else {
+            png_bytes(8, 8, [4, 5, 6])
+        };
+        jpeg_files.push(((*name).to_string(), bytes));
+    }
+    let jpeg_zip = dir.join("jpeg.zip");
+    write_zip(&jpeg_zip, &jpeg_files);
+    let err = preset::import_character_sheet(&conn, &dir, &board, &jpeg_zip).unwrap_err();
+    assert!(err.contains("必须是 PNG"), "{err}");
+
+    let data = db::get_board_data(&conn, &board).unwrap();
+    assert!(data.nodes.is_empty());
+    assert!(data.edges.is_empty());
+    assert!(data.groups.is_empty());
+}
+
+/// 同名文件同时出现在根目录、assets/ 和 __MACOSX 时，用 assets/ 里的那张。
+/// 只有根目录时也能导入。文件名大小写不敏感。
+#[test]
+fn preset_import_prefers_assets_and_accepts_zip_root() {
+    let (dir, database, board) = open_board("preset-rank");
+    let zip_path = dir.join("ranked.zip");
+    let mut files = Vec::new();
+    for name in SHEET_FILES {
+        let (root, assets, apple) = if *name == "S1_half.png" {
+            ((10, 10), (80, 40), (4, 4))
+        } else {
+            ((16, 16), (16, 16), (16, 16))
+        };
+        files.push(((*name).to_string(), png_bytes(root.0, root.1, [1, 0, 0])));
+        files.push((
+            format!("assets/{name}"),
+            png_bytes(assets.0, assets.1, [0, 1, 0]),
+        ));
+        files.push((
+            format!("__MACOSX/assets/{name}"),
+            png_bytes(apple.0, apple.1, [0, 0, 1]),
+        ));
+    }
+    write_zip(&zip_path, &files);
+    {
+        let conn = database.lock();
+        preset::import_character_sheet(&conn, &dir, &board, &zip_path).unwrap();
+        let data = db::get_board_data(&conn, &board).unwrap();
+        assert_eq!(node(&data, "preset-s1").natural_w, Some(80));
+        assert_eq!(node(&data, "preset-s1").natural_h, Some(40));
+        assert_eq!(data.nodes.len(), 14);
+    }
+
+    let root_zip = dir.join("root.zip");
+    let mut root_files = Vec::new();
+    for name in SHEET_FILES {
+        let entry = if *name == "S1_half.png" {
+            "S1_Half.PNG".to_string()
+        } else {
+            (*name).to_string()
+        };
+        root_files.push((entry, png_bytes(24, 24, [7, 7, 7])));
+    }
+    write_zip(&root_zip, &root_files);
+    let conn = database.lock();
+    preset::import_character_sheet(&conn, &dir, &board, &root_zip).unwrap();
+    let data = db::get_board_data(&conn, &board).unwrap();
+    assert_eq!(data.nodes.len(), 14, "根目录的 PNG 再导一次仍然是一套");
+    assert_eq!(node(&data, "preset-s1").natural_w, Some(24));
+    assert_eq!(
+        node(&data, "preset-s1").orig_filename.as_deref(),
+        Some("S1_half.png")
+    );
+}
+
+fn walk_files(root: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let Ok(entries) = fs::read_dir(root) else {
+        return out;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            out.extend(walk_files(&path));
+        } else {
+            out.push(path);
+        }
+    }
+    out
 }
