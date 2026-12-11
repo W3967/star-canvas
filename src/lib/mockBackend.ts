@@ -380,6 +380,36 @@ const nextZ = (): number => Math.max(0, ...db.nodes.map((n) => n.z)) + 1;
 
 export function createMockApi(): StarCanvasApi {
   return {
+    async listBoards() {
+      return [];
+    },
+    async ensureDefaultBoard() {
+      return {
+        id: "mock-board",
+        title: "兰未晞 · 设定与星空裙",
+        createdAt: 0,
+        updatedAt: 0,
+        archived: false,
+      };
+    },
+    async createBoard(args) {
+      return {
+        id: uid(),
+        title: args.title.trim(),
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+        archived: false,
+      };
+    },
+    async renameBoard() {
+      return { ok: true as const };
+    },
+    async deleteBoard() {
+      return { ok: true as const };
+    },
+    async pickPresetZip() {
+      return null;
+    },
     async getBoard(): Promise<Board> {
       return {
         nodes: db.nodes.map(cloneNode),
@@ -668,7 +698,8 @@ export function createMockApi(): StarCanvasApi {
       return { ok: true as const };
     },
 
-    async restoreBoard(snap: Snapshot) {
+    async restoreBoard(args: { boardId: string; snapshot: Snapshot }) {
+      const snap = args.snapshot;
       mutate((d) => {
         // 快照只有 30 个持久化字段，三个 URL 得从当前节点捞回来。
         const urlById = new Map(db.nodes.map((n) => [n.id, n]));

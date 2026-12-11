@@ -506,7 +506,16 @@ pub fn list_boards(conn: &Connection) -> Result<Vec<Board>, String> {
 
 // --- 写 --------------------------------------------------------------------
 
+fn require_title(title: &str) -> Result<&str, String> {
+    let trimmed = title.trim();
+    if trimmed.is_empty() {
+        return Err("画布名称不能为空".into());
+    }
+    Ok(trimmed)
+}
+
 pub fn create_board(conn: &Connection, id: &str, title: &str, now: i64) -> Result<Board, String> {
+    let title = require_title(title)?;
     conn.execute(
         "INSERT INTO boards (id, title, created_at, updated_at, archived) VALUES (?1, ?2, ?3, ?3, 0)",
         params![id, title, now],
@@ -522,6 +531,7 @@ pub fn create_board(conn: &Connection, id: &str, title: &str, now: i64) -> Resul
 }
 
 pub fn rename_board(conn: &Connection, id: &str, title: &str, now: i64) -> Result<(), String> {
+    let title = require_title(title)?;
     let n = conn
         .execute(
             "UPDATE boards SET title=?2, updated_at=?3 WHERE id=?1",
@@ -535,12 +545,42 @@ pub fn rename_board(conn: &Connection, id: &str, title: &str, now: i64) -> Resul
 }
 
 pub fn delete_board(conn: &Connection, id: &str) -> Result<(), String> {
-    // 外键 ON DELETE CASCADE 会带走 nodes/edges/groups/tasks/messages
-    let n = conn
-        .execute("DELETE FROM boards WHERE id=?1", params![id])
-        .map_err(|e| e.to_string())?;
-    if n == 0 {
+    // 数板和删除在同一个事务里，避免并发下删掉最后一张。
+    conn.execute_batch("BEGIN IMMEDIATE")
+        .map_err(|e| format!("开始删板事务失败: {e}"))?;
+    let exists: i64 = match conn.query_row(
+        "SELECT COUNT(*) FROM boards WHERE id=?1",
+        params![id],
+        |r| r.get(0),
+    ) {
+        Ok(n) => n,
+        Err(e) => {
+            let _ = conn.execute_batch("ROLLBACK;");
+            return Err(e.to_string());
+        }
+    };
+    if exists == 0 {
+        let _ = conn.execute_batch("ROLLBACK;");
         return Err(format!("画布 {id} 不存在"));
+    }
+    let count: i64 = match conn.query_row("SELECT COUNT(*) FROM boards", [], |r| r.get(0)) {
+        Ok(n) => n,
+        Err(e) => {
+            let _ = conn.execute_batch("ROLLBACK;");
+            return Err(e.to_string());
+        }
+    };
+    if count <= 1 {
+        let _ = conn.execute_batch("ROLLBACK;");
+        return Err("至少保留一张画布".into());
+    }
+    if let Err(e) = conn.execute("DELETE FROM boards WHERE id=?1", params![id]) {
+        let _ = conn.execute_batch("ROLLBACK;");
+        return Err(e.to_string());
+    }
+    if let Err(e) = conn.execute_batch("COMMIT") {
+        let _ = conn.execute_batch("ROLLBACK;");
+        return Err(format!("提交删板失败: {e}"));
     }
     Ok(())
 }

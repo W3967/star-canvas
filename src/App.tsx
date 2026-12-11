@@ -28,7 +28,7 @@ useQueryClient,
 // Tauri 版换成下面的本地等价实现，导出名与形状保持一致。
 import { OneScreen, bytesToBase64 } from "./lib/compat";
 import { FIELDS } from "./lib/fields";
-import { api, type ApiResponse } from "./api";
+import { api, type ApiResponse, type BoardMeta, type Snapshot } from "./api";
 import { PRESET_ASSETS } from "./presets";
 import {
   ChatDrawer,
@@ -49,12 +49,12 @@ type Geom = { x: number; y: number; w: number; h: number; z: number };
 type Rect = { x: number; y: number; w: number; h: number };
 type Viewport = { x: number; y: number; scale: number };
 type Tool = "select" | "hand";
-type Snapshot = Parameters<typeof api.restoreBoard>[0];
 
 const TITLE_STRIP = 34;
 const MIN_SCALE = 0.08;
 const MAX_SCALE = 4;
-const VIEWPORT_KEY = "star-canvas-viewport-v1";
+const LEGACY_VIEWPORT_KEY = "star-canvas-viewport-v1";
+const ACTIVE_BOARD_KEY = "star-canvas-active-board-v1";
 const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
 const MAX_VIDEO_UPLOAD_BYTES = 40 * 1024 * 1024;
 const CHECKLIST_ITEMS = [
@@ -84,6 +84,36 @@ const GROUP_COLORS = ["#9b8cf2", "#7fb3e8", "#8fd0a8", "#e79ec4", "#f2c572", "#6
 
 function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
+}
+
+function viewportStorageKey(boardId: string): string {
+  return `${LEGACY_VIEWPORT_KEY}:${boardId}`;
+}
+
+function readStoredViewport(boardId: string): Viewport | null {
+  try {
+    let raw = localStorage.getItem(viewportStorageKey(boardId));
+    if (!raw) {
+      const legacy = localStorage.getItem(LEGACY_VIEWPORT_KEY);
+      if (legacy) {
+        localStorage.setItem(viewportStorageKey(boardId), legacy);
+        localStorage.removeItem(LEGACY_VIEWPORT_KEY);
+        raw = legacy;
+      }
+    }
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Viewport;
+    if (
+      Number.isFinite(parsed.x) &&
+      Number.isFinite(parsed.y) &&
+      Number.isFinite(parsed.scale)
+    ) {
+      return { ...parsed, scale: clamp(parsed.scale, MIN_SCALE, MAX_SCALE) };
+    }
+  } catch {
+    return null;
+  }
+  return null;
 }
 
 function nodeThumbUrl(node: CanvasNode): string | null {
@@ -1234,9 +1264,39 @@ interface MenuPos {
 
 export function App() {
   const queryClient = useQueryClient();
+  const [activeBoardId, setActiveBoardId] = useState<string | null>(null);
+  const boardIdRef = useRef<string | null>(null);
+  boardIdRef.current = activeBoardId;
+  const boardsQuery = useQuery({
+    queryKey: ["boards"],
+    queryFn: () => api.listBoards({}),
+  });
+  const bootedRef = useRef(false);
+  useEffect(() => {
+    if (!boardsQuery.isSuccess || bootedRef.current) return;
+    const list = boardsQuery.data ?? [];
+    const saved = localStorage.getItem(ACTIVE_BOARD_KEY);
+    const pick = list.find((item) => item.id === saved) ?? list[0];
+    if (pick) {
+      bootedRef.current = true;
+      setActiveBoardId(pick.id);
+      return;
+    }
+    bootedRef.current = true;
+    void api.ensureDefaultBoard({}).then((created) => {
+      setActiveBoardId(created.id);
+      void queryClient.invalidateQueries({ queryKey: ["boards"] });
+    });
+  }, [boardsQuery.isSuccess, boardsQuery.data, queryClient]);
+  const captureBoard = useCallback(() => {
+    const boardId = boardIdRef.current;
+    if (!boardId) throw new Error("还没有打开画布");
+    return boardId;
+  }, []);
   const conversation = useQuery({
-    queryKey: ["conversation"],
-    queryFn: () => api.getConversation({}),
+    queryKey: ["conversation", activeBoardId],
+    queryFn: () => api.getConversation({ boardId: activeBoardId as string }),
+    enabled: Boolean(activeBoardId),
     refetchInterval: (query) =>
       (query.state.data?.tasks ?? []).some(
         (t) => t.status === "pending" || t.status === "generating",
@@ -1255,8 +1315,9 @@ export function App() {
     return map;
   }, [conversation.data]);
   const board = useQuery({
-    queryKey: ["board"],
-    queryFn: () => api.getBoard({}),
+    queryKey: ["board", activeBoardId],
+    queryFn: () => api.getBoard({ boardId: activeBoardId as string }),
+    enabled: Boolean(activeBoardId),
     // While a generation task is live, poll so the result node lands on
     // the canvas by itself when Muse writes it back.
     refetchInterval: liveTaskCount > 0 ? 4000 : false,
@@ -1271,8 +1332,6 @@ export function App() {
   vpRef.current = vp;
   const sizeRef = useRef(size);
   sizeRef.current = size;
-  const initRef = useRef(false);
-
   const [tool, setTool] = useState<Tool>(() =>
     typeof window !== "undefined" && window.matchMedia("(pointer: coarse)").matches
       ? "hand"
@@ -1321,6 +1380,14 @@ export function App() {
   const [histVersion, setHistVersion] = useState(0);
   const [chatOpen, setChatOpen] = useState(false);
   const [checklistOpen, setChecklistOpen] = useState(false);
+  const [boardMenuOpen, setBoardMenuOpen] = useState(false);
+  const [boardDialog, setBoardDialog] = useState<
+    | { mode: "create" }
+    | { mode: "rename"; boardId: string; title: string }
+    | { mode: "delete"; boardId: string; title: string }
+    | null
+  >(null);
+  const [boardName, setBoardName] = useState("");
 
   const noticeTimer = useRef<number | undefined>(undefined);
   const showNotice = useCallback((text: string, tone: "info" | "error" = "info") => {
@@ -1437,46 +1504,69 @@ export function App() {
   }, [board.data, nodeById, repIdByNodeId, edges, selectedEdgeId]);
 
   // --- undo / redo -------------------------------------------------------------
-  const historyRef = useRef<{ undo: Snapshot[]; redo: Snapshot[] }>({ undo: [], redo: [] });
+  const historyMapRef = useRef<Map<string, { undo: Snapshot[]; redo: Snapshot[] }>>(new Map());
   const pendingHistoryRef = useRef<Snapshot | null>(null);
   const boardRef = useRef(board.data);
   boardRef.current = board.data;
+  const overridesRef = useRef(overrides);
+  overridesRef.current = overrides;
+  const groupOverridesRef = useRef(groupOverrides);
+  groupOverridesRef.current = groupOverrides;
+
+  const historyFor = (boardId: string) => {
+    let history = historyMapRef.current.get(boardId);
+    if (!history) {
+      history = { undo: [], redo: [] };
+      historyMapRef.current.set(boardId, history);
+    }
+    return history;
+  };
 
   const pushHistory = useCallback(() => {
     const data = boardRef.current;
-    if (!data) return;
+    const boardId = boardIdRef.current;
+    if (!data || !boardId) return;
     const snap = snapshotOf(data);
-    const stack = historyRef.current.undo;
+    const history = historyFor(boardId);
+    const stack = history.undo;
     const last = stack[stack.length - 1];
     if (last && JSON.stringify(last) === JSON.stringify(snap)) return;
     stack.push(snap);
     if (stack.length > 60) stack.shift();
-    historyRef.current.redo = [];
+    history.redo = [];
     setHistVersion((v) => v + 1);
   }, []);
 
   const commitPendingHistory = useCallback(() => {
     const pending = pendingHistoryRef.current;
-    if (!pending) return;
+    const boardId = boardIdRef.current;
+    if (!pending || !boardId) return;
     pendingHistoryRef.current = null;
-    const stack = historyRef.current.undo;
+    const history = historyFor(boardId);
+    const stack = history.undo;
     const last = stack[stack.length - 1];
     if (last && JSON.stringify(last) === JSON.stringify(pending)) return;
     stack.push(pending);
     if (stack.length > 60) stack.shift();
-    historyRef.current.redo = [];
+    history.redo = [];
     setHistVersion((v) => v + 1);
   }, []);
 
   // --- mutations ---------------------------------------------------------------
   const invalidateBoard = useCallback(
-    () => queryClient.invalidateQueries({ queryKey: ["board"] }),
+    (boardId: string) => queryClient.invalidateQueries({ queryKey: ["board", boardId] }),
+    [queryClient],
+  );
+  const invalidateConversation = useCallback(
+    (boardId: string) =>
+      queryClient.invalidateQueries({ queryKey: ["conversation", boardId] }),
     [queryClient],
   );
   const onMutationError = useCallback(
     (error: Error) => {
       showNotice(`没保存上:${error.message}`, "error");
-      void invalidateBoard();
+      const boardId = boardIdRef.current;
+      if (boardId) void invalidateBoard(boardId);
     },
     [showNotice, invalidateBoard],
   );
@@ -1490,50 +1580,70 @@ export function App() {
       locked?: boolean;
       pinColor?: string | null;
       checklist?: Record<string, "pass" | "fail" | "na"> | null;
-    }) => api.updateNode(args),
+    }) => {
+      const boardId = captureBoard();
+      return api.updateNode({ ...args, boardId }).then(() => boardId);
+    },
     onError: onMutationError,
-    onSuccess: () => void invalidateBoard(),
+    onSuccess: (boardId) => void invalidateBoard(boardId),
   });
   const geometryMutation = useMutation({
     mutationFn: (items: { id: string; x: number; y: number; w: number; h: number; z?: number }[]) =>
-      api.updateGeometry({ items }),
+      api.updateGeometry({ boardId: captureBoard(), items }),
     onError: onMutationError,
   });
   const deleteNodesMutation = useMutation({
-    mutationFn: (ids: string[]) => api.deleteNodes({ ids }),
+    mutationFn: (ids: string[]) => {
+      const boardId = captureBoard();
+      return api.deleteNodes({ boardId, ids }).then(() => boardId);
+    },
     onError: onMutationError,
-    onSuccess: () => void invalidateBoard(),
+    onSuccess: (boardId) => void invalidateBoard(boardId),
   });
   const duplicateMutation = useMutation({
-    mutationFn: (args: { ids: string[]; dx: number; dy: number }) =>
-      api.duplicateNodes(args),
+    mutationFn: (args: { ids: string[]; dx: number; dy: number }) => {
+      const boardId = captureBoard();
+      return api.duplicateNodes({ ...args, boardId }).then((result) => ({ ...result, boardId }));
+    },
     onError: onMutationError,
     onSuccess: (result) => {
-      void invalidateBoard();
-      setSelectedIds(result.ids);
-      setSelectedEdgeId(null);
+      void invalidateBoard(result.boardId);
+      if (boardIdRef.current === result.boardId) {
+        setSelectedIds(result.ids);
+        setSelectedEdgeId(null);
+      }
     },
   });
   const createEdgeMutation = useMutation({
-    mutationFn: (args: { fromId: string; toId: string; label: EdgeLabel }) =>
-      api.createEdge(args),
+    mutationFn: (args: { fromId: string; toId: string; label: EdgeLabel }) => {
+      const boardId = captureBoard();
+      return api.createEdge({ ...args, boardId }).then((result) => ({ ...result, boardId }));
+    },
     onError: onMutationError,
     onSuccess: (result) => {
-      void invalidateBoard();
-      setSelectedEdgeId(result.id);
-      setSelectedIds([]);
+      void invalidateBoard(result.boardId);
+      if (boardIdRef.current === result.boardId) {
+        setSelectedEdgeId(result.id);
+        setSelectedIds([]);
+      }
       showNotice(result.created ? "连线已建好,点连线可改关系标注" : "这两个节点已经连过了");
     },
   });
   const updateEdgeMutation = useMutation({
-    mutationFn: (args: { id: string; label: EdgeLabel }) => api.updateEdge(args),
+    mutationFn: (args: { id: string; label: EdgeLabel }) => {
+      const boardId = captureBoard();
+      return api.updateEdge({ ...args, boardId }).then(() => boardId);
+    },
     onError: onMutationError,
-    onSuccess: () => void invalidateBoard(),
+    onSuccess: (boardId) => void invalidateBoard(boardId),
   });
   const deleteEdgeMutation = useMutation({
-    mutationFn: (id: string) => api.deleteEdge({ id }),
+    mutationFn: (id: string) => {
+      const boardId = captureBoard();
+      return api.deleteEdge({ boardId, id }).then(() => boardId);
+    },
     onError: onMutationError,
-    onSuccess: () => void invalidateBoard(),
+    onSuccess: (boardId) => void invalidateBoard(boardId),
   });
   const createTextMutation = useMutation({
     mutationFn: (args: {
@@ -1544,41 +1654,56 @@ export function App() {
       w: number;
       h: number;
       connectFromIds: string[];
-    }) => api.createTextNode(args),
+    }) => {
+      const boardId = captureBoard();
+      return api.createTextNode({ ...args, boardId }).then((result) => ({ ...result, boardId }));
+    },
     onError: onMutationError,
     onSuccess: (result) => {
-      void invalidateBoard();
-      setSelectedIds([result.id]);
-      setSelectedEdgeId(null);
+      void invalidateBoard(result.boardId);
+      if (boardIdRef.current === result.boardId) {
+        setSelectedIds([result.id]);
+        setSelectedEdgeId(null);
+      }
     },
   });
   const createImageMutation = useMutation({
-    mutationFn: (args: Parameters<typeof api.createImageNode>[0]) =>
-      api.createImageNode(args),
+    mutationFn: (args: Omit<Parameters<typeof api.createImageNode>[0], "boardId">) => {
+      const boardId = captureBoard();
+      return api.createImageNode({ ...args, boardId }).then((result) => ({ ...result, boardId }));
+    },
     onError: onMutationError,
-    onSuccess: () => void invalidateBoard(),
+    onSuccess: (result) => void invalidateBoard(result.boardId),
   });
   const createVideoMutation = useMutation({
-    mutationFn: (args: Parameters<typeof api.createVideoNode>[0]) =>
-      api.createVideoNode(args),
+    mutationFn: (args: Omit<Parameters<typeof api.createVideoNode>[0], "boardId">) => {
+      const boardId = captureBoard();
+      return api.createVideoNode({ ...args, boardId }).then((result) => ({ ...result, boardId }));
+    },
     onError: onMutationError,
-    onSuccess: () => void invalidateBoard(),
+    onSuccess: (result) => void invalidateBoard(result.boardId),
   });
   const cancelTaskMutation = useMutation({
-    mutationFn: (taskId: string) => api.cancelTask({ taskId }),
+    mutationFn: (taskId: string) => {
+      const boardId = captureBoard();
+      return api.cancelTask({ boardId, taskId }).then(() => boardId);
+    },
     onError: onMutationError,
-    onSuccess: () => {
-      void invalidateBoard();
-      void queryClient.invalidateQueries({ queryKey: ["conversation"] });
+    onSuccess: (boardId) => {
+      void invalidateBoard(boardId);
+      void invalidateConversation(boardId);
       showNotice("任务已取消");
     },
   });
   const retryTaskMutation = useMutation({
-    mutationFn: (taskId: string) => api.retryTask({ taskId, wake: true }),
+    mutationFn: (taskId: string) => {
+      const boardId = captureBoard();
+      return api.retryTask({ boardId, taskId, wake: true }).then((result) => ({ ...result, boardId }));
+    },
     onError: onMutationError,
     onSuccess: (result) => {
-      void invalidateBoard();
-      void queryClient.invalidateQueries({ queryKey: ["conversation"] });
+      void invalidateBoard(result.boardId);
+      void invalidateConversation(result.boardId);
       showNotice(
         result.wakeState === "notified"
           ? "已重新排队并通知未晞"
@@ -1587,41 +1712,63 @@ export function App() {
     },
   });
   const createGroupMutation = useMutation({
-    mutationFn: (args: Parameters<typeof api.createGroup>[0]) => api.createGroup(args),
+    mutationFn: (args: Omit<Parameters<typeof api.createGroup>[0], "boardId">) => {
+      const boardId = captureBoard();
+      return api.createGroup({ ...args, boardId }).then(() => boardId);
+    },
     onError: onMutationError,
-    onSuccess: () => void invalidateBoard(),
+    onSuccess: (boardId) => void invalidateBoard(boardId),
   });
   const updateGroupMutation = useMutation({
-    mutationFn: (args: Parameters<typeof api.updateGroup>[0]) => api.updateGroup(args),
+    mutationFn: (args: Omit<Parameters<typeof api.updateGroup>[0], "boardId">) => {
+      const boardId = captureBoard();
+      return api.updateGroup({ ...args, boardId }).then(() => boardId);
+    },
     onError: onMutationError,
-    onSuccess: () => void invalidateBoard(),
+    onSuccess: (boardId) => void invalidateBoard(boardId),
   });
   const deleteGroupMutation = useMutation({
-    mutationFn: (id: string) => api.deleteGroup({ id }),
+    mutationFn: (id: string) => {
+      const boardId = captureBoard();
+      return api.deleteGroup({ boardId, id }).then(() => boardId);
+    },
     onError: onMutationError,
-    onSuccess: () => void invalidateBoard(),
+    onSuccess: (boardId) => void invalidateBoard(boardId),
   });
   const applyLayoutMutation = useMutation({
-    mutationFn: (args: Parameters<typeof api.applyLayout>[0]) => api.applyLayout(args),
+    mutationFn: (args: Omit<Parameters<typeof api.applyLayout>[0], "boardId">) => {
+      const boardId = captureBoard();
+      return api.applyLayout({ ...args, boardId }).then(() => boardId);
+    },
     onError: onMutationError,
-    onSuccess: () => void invalidateBoard(),
+    onSuccess: (boardId) => void invalidateBoard(boardId),
   });
   const updateStackMutation = useMutation({
-    mutationFn: (args: Parameters<typeof api.updateStack>[0]) => api.updateStack(args),
+    mutationFn: (args: Omit<Parameters<typeof api.updateStack>[0], "boardId">) => {
+      const boardId = captureBoard();
+      return api.updateStack({ ...args, boardId }).then(() => boardId);
+    },
     onError: onMutationError,
-    onSuccess: () => void invalidateBoard(),
+    onSuccess: (boardId) => void invalidateBoard(boardId),
   });
   const restoreMutation = useMutation({
-    mutationFn: (snap: Snapshot) => api.restoreBoard(snap),
+    mutationFn: (snap: Snapshot) => {
+      const boardId = captureBoard();
+      return api.restoreBoard({ boardId, snapshot: snap }).then(() => boardId);
+    },
     onError: onMutationError,
-    onSuccess: () => void invalidateBoard(),
+    onSuccess: (boardId) => void invalidateBoard(boardId),
   });
   const seedMutation = useMutation({
-    mutationFn: () => api.seedPreset({}),
+    mutationFn: () => {
+      const boardId = captureBoard();
+      return api.seedPreset({ boardId }).then(() => boardId);
+    },
     onError: onMutationError,
-    onSuccess: async () => {
-      await invalidateBoard();
-      const data = queryClient.getQueryData<Board>(["board"]);
+    onSuccess: async (boardId) => {
+      await invalidateBoard(boardId);
+      if (boardIdRef.current !== boardId) return;
+      const data = queryClient.getQueryData<Board>(["board", boardId]);
       if (data) {
         setVp(
           fitViewport(
@@ -1637,7 +1784,9 @@ export function App() {
 
   const applySnapshotOptimistic = useCallback(
     (snap: Snapshot) => {
-      queryClient.setQueryData<Board>(["board"], (prev) => {
+      const boardId = boardIdRef.current;
+      if (!boardId) return;
+      queryClient.setQueryData<Board>(["board", boardId], (prev) => {
         const prevById = new Map((prev?.nodes ?? []).map((n) => [n.id, n]));
         return {
           nodes: snap.nodes.map((n) => ({
@@ -1664,9 +1813,12 @@ export function App() {
 
   const undo = useCallback(() => {
     const data = boardRef.current;
-    const snap = historyRef.current.undo.pop();
-    if (!data || !snap) return;
-    historyRef.current.redo.push(snapshotOf(data));
+    const boardId = boardIdRef.current;
+    if (!data || !boardId) return;
+    const history = historyFor(boardId);
+    const snap = history.undo.pop();
+    if (!snap) return;
+    history.redo.push(snapshotOf(data));
     setHistVersion((v) => v + 1);
     setSelectedIds([]);
     setSelectedEdgeId(null);
@@ -1678,9 +1830,12 @@ export function App() {
 
   const redo = useCallback(() => {
     const data = boardRef.current;
-    const snap = historyRef.current.redo.pop();
-    if (!data || !snap) return;
-    historyRef.current.undo.push(snapshotOf(data));
+    const boardId = boardIdRef.current;
+    if (!data || !boardId) return;
+    const history = historyFor(boardId);
+    const snap = history.redo.pop();
+    if (!snap) return;
+    history.undo.push(snapshotOf(data));
     setHistVersion((v) => v + 1);
     setSelectedIds([]);
     setSelectedEdgeId(null);
@@ -1689,14 +1844,16 @@ export function App() {
     showNotice("已重做");
   }, [applySnapshotOptimistic, restoreMutation, showNotice]);
 
-  const canUndo = histVersion >= 0 && historyRef.current.undo.length > 0;
-  const canRedo = histVersion >= 0 && historyRef.current.redo.length > 0;
+  const currentHistory = activeBoardId ? historyMapRef.current.get(activeBoardId) : undefined;
+  const canUndo = histVersion >= 0 && (currentHistory?.undo.length ?? 0) > 0;
+  const canRedo = histVersion >= 0 && (currentHistory?.redo.length ?? 0) > 0;
 
   const persistGeometry = useCallback(
     async (
       items: { id: string; x: number; y: number; w: number; h: number; z?: number }[],
       groupItem?: { id: string; x: number; y: number },
     ) => {
+      const boardId = captureBoard();
       try {
         if (items.length > 0) await geometryMutation.mutateAsync(items);
         if (groupItem) await updateGroupMutation.mutateAsync(groupItem);
@@ -1704,7 +1861,7 @@ export function App() {
         // onError already surfaced the failure; overrides clear below and the
         // refetch restores the last saved geometry.
       }
-      await invalidateBoard();
+      await invalidateBoard(boardId);
       setOverrides((prev) => {
         const next = new Map(prev);
         for (const item of items) next.delete(item.id);
@@ -1733,46 +1890,32 @@ export function App() {
     return () => observer.disconnect();
   }, []);
 
+  const vpBoardRef = useRef<string | null>(null);
   useEffect(() => {
-    if (initRef.current || !board.data || size.width === 0) return;
-    initRef.current = true;
-    let restored: Viewport | null = null;
-    try {
-      const raw = localStorage.getItem(VIEWPORT_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw) as Viewport;
-        if (
-          Number.isFinite(parsed.x) &&
-          Number.isFinite(parsed.y) &&
-          Number.isFinite(parsed.scale)
-        ) {
-          restored = { ...parsed, scale: clamp(parsed.scale, MIN_SCALE, MAX_SCALE) };
-        }
-      }
-    } catch {
-      restored = null;
-    }
+    if (!activeBoardId || !board.data || size.width === 0) return;
+    if (vpBoardRef.current === activeBoardId) return;
+    vpBoardRef.current = activeBoardId;
     setVp(
-      restored ??
+      readStoredViewport(activeBoardId) ??
         initialViewport(
           [...board.data.nodes, ...board.data.groups],
           size.width,
           size.height,
         ),
     );
-  }, [board.data, size]);
+  }, [activeBoardId, board.data, size]);
 
   useEffect(() => {
-    if (!initRef.current) return;
+    if (!activeBoardId || vpBoardRef.current !== activeBoardId) return;
     const timer = window.setTimeout(() => {
       try {
-        localStorage.setItem(VIEWPORT_KEY, JSON.stringify(vp));
+        localStorage.setItem(viewportStorageKey(activeBoardId), JSON.stringify(vp));
       } catch {
         // storage unavailable; viewport simply won't restore next time
       }
     }, 300);
     return () => window.clearTimeout(timer);
-  }, [vp]);
+  }, [vp, activeBoardId]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => setHintVisible(false), 10000);
@@ -3419,6 +3562,204 @@ export function App() {
     showNotice(`已解散分组「${group.title}」,节点都在`);
   };
 
+  const flushGestureToCurrentBoard = () => {
+    const gesture = gestureRef.current;
+    if (!gesture) return;
+    gestureRef.current = null;
+    setGuides({ x: null, y: null });
+    setConnectDrag(null);
+    setBoxRect(null);
+    if (gesture.mode === "drag" && gesture.moved && gesture.orig.size > 0) {
+      const items = [...gesture.orig.keys()]
+        .map((id) => {
+          const override = overridesRef.current.get(id);
+          return override
+            ? {
+                id,
+                x: Math.round(override.x),
+                y: Math.round(override.y),
+                w: Math.round(override.w),
+                h: Math.round(override.h),
+                z: override.z,
+              }
+            : null;
+        })
+        .filter((item): item is NonNullable<typeof item> => item !== null);
+      if (items.length > 0) void persistGeometry(items);
+    } else if (gesture.mode === "groupDrag" && gesture.moved) {
+      const groupOverride = groupOverridesRef.current.get(gesture.groupId);
+      const items = [...gesture.orig.keys()]
+        .map((id) => {
+          const override = overridesRef.current.get(id);
+          return override
+            ? {
+                id,
+                x: Math.round(override.x),
+                y: Math.round(override.y),
+                w: Math.round(override.w),
+                h: Math.round(override.h),
+                z: override.z,
+              }
+            : null;
+        })
+        .filter((item): item is NonNullable<typeof item> => item !== null);
+      void persistGeometry(
+        items,
+        groupOverride
+          ? { id: gesture.groupId, x: Math.round(groupOverride.x), y: Math.round(groupOverride.y) }
+          : undefined,
+      );
+    } else if (gesture.mode === "resize" && gesture.moved) {
+      const override = overridesRef.current.get(gesture.nodeId);
+      if (override) {
+        void persistGeometry([
+          {
+            id: gesture.nodeId,
+            x: Math.round(override.x),
+            y: Math.round(override.y),
+            w: Math.round(override.w),
+            h: Math.round(override.h),
+            z: override.z,
+          },
+        ]);
+      }
+    }
+  };
+
+  const resetTransientBoardUi = () => {
+    setSelectedIds([]);
+    setSelectedEdgeId(null);
+    setOverrides(new Map());
+    setGroupOverrides(new Map());
+    setContextMenu(null);
+    setLightbox(null);
+    setLightboxLoaded(false);
+    setGalleryStackId(null);
+    setGroupDialog(null);
+    setSearchOpen(false);
+    setSearchQuery("");
+    setAddMenu(null);
+    setPlusMenuOpen(false);
+    setChecklistOpen(false);
+    setConfirmDeleteKey(null);
+    setEditor(null);
+    setEditorError("");
+    setMention(null);
+  };
+
+  const switchBoard = (nextId: string) => {
+    const current = boardIdRef.current;
+    if (!nextId || nextId === current) {
+      setBoardMenuOpen(false);
+      return;
+    }
+    if (editor && !editor.title.trim()) {
+      setEditorError("标题不能为空,写个名字再保存");
+      return;
+    }
+    if (editor) saveEditor();
+    commitPendingHistory();
+    flushGestureToCurrentBoard();
+    resetTransientBoardUi();
+    localStorage.setItem(ACTIVE_BOARD_KEY, nextId);
+    setActiveBoardId(nextId);
+    setBoardMenuOpen(false);
+    setHistVersion((v) => v + 1);
+  };
+
+  const activeBoard = (boardsQuery.data ?? []).find((item) => item.id === activeBoardId);
+  const activeTitle = activeBoard?.title ?? "星空画布";
+  const boardList = boardsQuery.data ?? [];
+
+  const submitNewBoard = (preset: boolean) => {
+    const title = boardName.trim();
+    if (!title) return;
+    void (async () => {
+      let zipBase64: string | null = null;
+      if (preset) {
+        zipBase64 = await api.pickPresetZip({});
+        if (!zipBase64) {
+          showNotice("没有选择设定集压缩包", "error");
+          return;
+        }
+      }
+      let created: BoardMeta;
+      try {
+        created = await api.createBoard({ title });
+      } catch (error) {
+        showNotice(
+          `没建好:${error instanceof Error ? error.message : String(error)}`,
+          "error",
+        );
+        return;
+      }
+      setBoardDialog(null);
+      setBoardName("");
+      void queryClient.invalidateQueries({ queryKey: ["boards"] });
+      if (preset && zipBase64) {
+        try {
+          await api.seedPreset({ boardId: created.id, zipBase64 });
+        } catch (error) {
+          switchBoard(created.id);
+          showNotice(
+            `设定集没摆上,新画布是空的:${error instanceof Error ? error.message : String(error)}`,
+            "error",
+          );
+          return;
+        }
+      }
+      switchBoard(created.id);
+      if (preset) showNotice("设定集已摆上新画布");
+    })();
+  };
+
+  const submitRenameBoard = () => {
+    if (!boardDialog || boardDialog.mode !== "rename") return;
+    const title = boardName.trim();
+    if (!title) return;
+    const targetId = boardDialog.boardId;
+    void api
+      .renameBoard({ boardId: targetId, title })
+      .then(() => {
+        setBoardDialog(null);
+        void queryClient.invalidateQueries({ queryKey: ["boards"] });
+      })
+      .catch((error: unknown) => {
+        showNotice(
+          `没改成:${error instanceof Error ? error.message : String(error)}`,
+          "error",
+        );
+      });
+  };
+
+  const confirmDeleteBoard = () => {
+    if (!boardDialog || boardDialog.mode !== "delete") return;
+    const targetId = boardDialog.boardId;
+    void api
+      .deleteBoard({ boardId: targetId })
+      .then(async () => {
+        setBoardDialog(null);
+        const list = await api.listBoards({});
+        queryClient.setQueryData(["boards"], list);
+        if (boardIdRef.current === targetId) {
+          const next = list[0];
+          if (next) {
+            resetTransientBoardUi();
+            gestureRef.current = null;
+            localStorage.setItem(ACTIVE_BOARD_KEY, next.id);
+            setActiveBoardId(next.id);
+            setHistVersion((v) => v + 1);
+          }
+        }
+      })
+      .catch((error: unknown) => {
+        showNotice(
+          `没删掉:${error instanceof Error ? error.message : String(error)}`,
+          "error",
+        );
+      });
+  };
+
   return (
     <OneScreen
       maxWidth="100%"
@@ -3433,13 +3774,27 @@ export function App() {
         <span className="hidden text-[var(--accent)] sm:inline">
           <Icon name="star" size={19} />
         </span>
-        <div className="min-w-0 flex-1">
-          <div
-            className="truncate text-[15px] font-semibold leading-tight sm:text-[17px]"
-            style={{ fontFamily: "var(--font-display)", letterSpacing: "0.04em" }}
+        <div className="relative min-w-0 flex-1">
+          <button
+            type="button"
+            aria-haspopup="listbox"
+            aria-expanded={boardMenuOpen}
+            aria-label="画布列表"
+            className="flex max-w-full items-center gap-1 truncate text-left text-[15px] font-semibold leading-tight sm:text-[17px]"
+            style={{
+              fontFamily: "var(--font-display)",
+              letterSpacing: "0.04em",
+              minHeight: 0,
+              background: "transparent",
+              color: "inherit",
+            }}
+            onClick={() => setBoardMenuOpen((open) => !open)}
           >
-            兰未晞 · 设定与星空裙
-          </div>
+            <span className="truncate">{activeTitle}</span>
+            <span aria-hidden="true" className="shrink-0 text-[12px] text-[var(--dim)]">
+              ▾
+            </span>
+          </button>
           <div className="truncate text-[11px] text-[var(--dim)] sm:text-xs">
             {boardReady ? (
               <>
@@ -3452,6 +3807,75 @@ export function App() {
               "正在展开画布…"
             )}
           </div>
+          {boardMenuOpen && (
+            <div
+              className="absolute left-0 top-full z-50 mt-1 w-72 max-w-[80vw] rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-2 shadow-2xl"
+              role="listbox"
+              aria-label="画布"
+            >
+              {boardList.map((item) => {
+                const current = item.id === activeBoardId;
+                const onlyOne = boardList.length <= 1;
+                return (
+                  <div
+                    key={item.id}
+                    className="flex items-center gap-1 rounded-xl px-2 py-1.5"
+                    style={current ? { background: "rgba(242,197,114,0.12)" } : undefined}
+                  >
+                    <button
+                      type="button"
+                      role="option"
+                      aria-selected={current}
+                      className="min-w-0 flex-1 truncate rounded-lg px-1 py-1 text-left text-sm"
+                      style={{ minHeight: 0, color: current ? "var(--accent)" : "var(--text)" }}
+                      onClick={() => switchBoard(item.id)}
+                    >
+                      {current ? "● " : ""}
+                      {item.title}
+                    </button>
+                    <button
+                      type="button"
+                      className="rounded-full px-2 py-1 text-[12px] text-[var(--dim)]"
+                      style={{ minHeight: 0 }}
+                      onClick={() => {
+                        setBoardName(item.title);
+                        setBoardDialog({ mode: "rename", boardId: item.id, title: item.title });
+                        setBoardMenuOpen(false);
+                      }}
+                    >
+                      改名
+                    </button>
+                    <button
+                      type="button"
+                      disabled={onlyOne}
+                      title={onlyOne ? "至少保留一张画布" : `删除「${item.title}」`}
+                      className="rounded-full px-2 py-1 text-[12px] text-[var(--dim)] disabled:opacity-40"
+                      style={{ minHeight: 0 }}
+                      onClick={() => {
+                        if (onlyOne) return;
+                        setBoardDialog({ mode: "delete", boardId: item.id, title: item.title });
+                        setBoardMenuOpen(false);
+                      }}
+                    >
+                      删除
+                    </button>
+                  </div>
+                );
+              })}
+              <button
+                type="button"
+                className="mt-1 w-full rounded-xl px-3 py-2 text-left text-sm"
+                style={{ color: "var(--accent)", minHeight: 0 }}
+                onClick={() => {
+                  setBoardName("");
+                  setBoardDialog({ mode: "create" });
+                  setBoardMenuOpen(false);
+                }}
+              >
+                新建画布
+              </button>
+            </div>
+          )}
         </div>
         <button
           type="button"
@@ -5284,8 +5708,97 @@ export function App() {
         </div>
       )}
 
+      {boardDialog && (
+        <div className="absolute inset-0 z-50 flex items-center justify-center bg-[rgba(6,12,29,0.55)] px-6">
+          <div className="w-full max-w-sm rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5 shadow-2xl">
+            {boardDialog.mode === "delete" ? (
+              <>
+                <p className="text-[15px] font-medium">删除「{boardDialog.title}」？</p>
+                <p className="mt-1.5 text-sm leading-relaxed text-[var(--dim)]">
+                  节点、对话、任务和媒体将一并删除。
+                </p>
+                <div className="mt-4 flex gap-2">
+                  <button
+                    type="button"
+                    className="flex-1 rounded-full border border-[var(--border)] px-4 py-2 text-sm"
+                    onClick={() => setBoardDialog(null)}
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="button"
+                    className="flex-1 rounded-full px-4 py-2 text-sm font-medium"
+                    style={{ background: "var(--accent)", color: "var(--on-accent)" }}
+                    onClick={confirmDeleteBoard}
+                  >
+                    删除
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <p className="text-[15px] font-medium">
+                  {boardDialog.mode === "create" ? "新建画布" : "给画布改名"}
+                </p>
+                <input
+                  autoFocus
+                  value={boardName}
+                  onChange={(event) => setBoardName(event.target.value)}
+                  placeholder="画布名称"
+                  className="mt-3 w-full rounded-xl border border-[var(--border)] bg-[var(--bg-deep)] px-3 py-2 text-sm text-[var(--text)] outline-none"
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" && boardDialog.mode === "rename") submitRenameBoard();
+                  }}
+                />
+                <div className="mt-4 flex flex-col gap-2">
+                  {boardDialog.mode === "create" ? (
+                    <>
+                      <button
+                        type="button"
+                        disabled={!boardName.trim()}
+                        className="rounded-full px-4 py-2 text-sm font-medium disabled:opacity-40"
+                        style={{ background: "var(--accent)", color: "var(--on-accent)" }}
+                        onClick={() => submitNewBoard(false)}
+                      >
+                        空白开始
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!boardName.trim()}
+                        className="rounded-full border border-[var(--border)] px-4 py-2 text-sm disabled:opacity-40"
+                        onClick={() => submitNewBoard(true)}
+                      >
+                        摆上 S1–S12 设定集
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={!boardName.trim()}
+                      className="rounded-full px-4 py-2 text-sm font-medium disabled:opacity-40"
+                      style={{ background: "var(--accent)", color: "var(--on-accent)" }}
+                      onClick={submitRenameBoard}
+                    >
+                      保存名称
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="rounded-full px-4 py-2 text-sm text-[var(--dim)]"
+                    onClick={() => setBoardDialog(null)}
+                  >
+                    取消
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+
       <ChatDrawer
         open={chatOpen}
+        boardId={activeBoardId}
         onClose={() => setChatOpen(false)}
         nodes={nodes}
         selectedNodes={selectedNodes}

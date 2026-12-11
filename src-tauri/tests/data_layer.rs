@@ -153,6 +153,8 @@ fn board_create_read_delete_cascade() {
 
     {
         let conn = database.lock();
+        // 最后一张不能删，先留一块空板，再验证删 board-1 会级联清掉它的子表。
+        db::create_board(&conn, "keeper", "留一张", 1).unwrap();
         db::delete_board(&conn, "board-1").unwrap();
         // 级联：子表全空
         let nodes: i64 = conn
@@ -220,13 +222,14 @@ fn backup_roundtrip_is_lossless() {
     assert!(info.bytes > 0);
     assert!(zip_path.exists());
 
-    // 删干净
+    // 删掉备份板（系统必须还留一张，所以先放一块空板）
     {
         let conn = database.lock();
+        db::create_board(&conn, "keeper", "留一张", 1).unwrap();
         db::delete_board(&conn, "b1").unwrap();
     }
     fs::remove_dir_all(database.data_dir.join("media")).unwrap();
-    assert!(db::list_boards(&database.lock()).unwrap().is_empty());
+    assert_eq!(db::list_boards(&database.lock()).unwrap().len(), 1);
 
     // 导入
     backup::import(&database, &zip_path, 5000).unwrap();
@@ -1143,6 +1146,123 @@ fn dir_has_sidecar(dir: &Path) -> bool {
         let name = path.file_name().unwrap().to_string_lossy();
         name.ends_with(".importing") || name.ends_with(".preset-bak")
     })
+}
+
+fn task_row(board_id: &str, id: &str) -> GenTask {
+    GenTask {
+        id: id.into(),
+        board_id: board_id.into(),
+        task_node_id: None,
+        status: "pending".into(),
+        wake_state: "queued".into(),
+        media_type: "image".into(),
+        ratio: Some("1:1".into()),
+        duration_tier: None,
+        count: 1,
+        ref_node_ids: vec![],
+        result_node_ids: vec![],
+        error: None,
+        created_at: 1,
+        updated_at: 1,
+    }
+}
+
+fn message_row(board_id: &str, id: &str, body: &str) -> ChatMessage {
+    ChatMessage {
+        id: id.into(),
+        board_id: board_id.into(),
+        role: "user".into(),
+        body: body.into(),
+        created_at: 1,
+        ref_node_ids: vec![],
+        result_node_ids: vec![],
+        task_id: None,
+    }
+}
+
+/// 两张板互不可见；删一张不碰到另一张；最后一张和空标题、不存在的板都被拦住。
+#[test]
+fn multi_board_isolation_delete_guards_and_empty_title() {
+    let dir = tmp_dir("multi-board");
+    let database = Db::open(&dir).unwrap();
+    {
+        let conn = database.lock();
+        db::create_board(&conn, "b1", "第一张", 10).unwrap();
+        db::create_board(&conn, "b2", "第二张", 20).unwrap();
+        db::upsert_node(&conn, &sample_node("b1", "n1", "板上的图")).unwrap();
+        db::upsert_node(&conn, &sample_node("b2", "n2", "另一张的图")).unwrap();
+        db::upsert_message(&conn, &message_row("b1", "m1", "只在第一张")).unwrap();
+        db::upsert_message(&conn, &message_row("b2", "m2", "只在第二张")).unwrap();
+        db::upsert_task(&conn, &task_row("b1", "t1")).unwrap();
+        db::upsert_task(&conn, &task_row("b2", "t2")).unwrap();
+
+        let b1 = db::get_board_data(&conn, "b1").unwrap();
+        let b2 = db::get_board_data(&conn, "b2").unwrap();
+        assert_eq!(b1.nodes.iter().map(|n| n.id.as_str()).collect::<Vec<_>>(), vec!["n1"]);
+        assert_eq!(b2.nodes.iter().map(|n| n.id.as_str()).collect::<Vec<_>>(), vec!["n2"]);
+        let (m1, t1) = db::get_conversation(&conn, "b1").unwrap();
+        let (m2, t2) = db::get_conversation(&conn, "b2").unwrap();
+        assert_eq!(m1.len(), 1);
+        assert_eq!(m1[0].body, "只在第一张");
+        assert_eq!(t1.len(), 1);
+        assert_eq!(t1[0].id, "t1");
+        assert_eq!(m2[0].body, "只在第二张");
+        assert_eq!(t2[0].id, "t2");
+
+        let empty = db::create_board(&conn, "nope", "   ", 30).unwrap_err();
+        assert!(empty.contains("不能为空"), "{empty}");
+        let renamed = db::rename_board(&conn, "b2", " \n ", 40).unwrap_err();
+        assert!(renamed.contains("不能为空"), "{renamed}");
+        let boards = db::list_boards(&conn).unwrap();
+        assert_eq!(boards.iter().find(|b| b.id == "b2").unwrap().title, "第二张");
+    }
+
+    let b1_media = dir.join("media").join("b1").join("n1.png");
+    let b2_media = dir.join("media").join("b2").join("n2.png");
+    let ghost_media = dir.join("media").join("ghost").join("x.png");
+    fs::create_dir_all(b1_media.parent().unwrap()).unwrap();
+    fs::create_dir_all(b2_media.parent().unwrap()).unwrap();
+    fs::create_dir_all(ghost_media.parent().unwrap()).unwrap();
+    fs::write(&b1_media, b"board-1").unwrap();
+    fs::write(&b2_media, b"board-2").unwrap();
+    fs::write(&ghost_media, b"leave-me").unwrap();
+
+    star_canvas_lib::remove_board(&database, "b1").unwrap();
+    assert!(!dir.join("media").join("b1").exists(), "删掉的板媒体目录应消失");
+    assert_eq!(fs::read(&b2_media).unwrap(), b"board-2");
+    {
+        let conn = database.lock();
+        assert!(db::get_board_data(&conn, "b1").is_err() || db::get_board_data(&conn, "b1").unwrap().nodes.is_empty());
+        let b2 = db::get_board_data(&conn, "b2").unwrap();
+        assert_eq!(b2.nodes.len(), 1);
+        assert_eq!(b2.nodes[0].title, "另一张的图");
+        let (messages, tasks) = db::get_conversation(&conn, "b2").unwrap();
+        assert_eq!(messages.len(), 1);
+        assert!(tasks.iter().any(|t| t.id == "t2"));
+        let (gone_m, gone_t) = db::get_conversation(&conn, "b1").unwrap();
+        assert!(gone_m.is_empty() && gone_t.is_empty());
+        for table in ["nodes", "edges", "groups", "tasks", "messages"] {
+            let n: i64 = conn
+                .query_row(
+                    &format!("SELECT COUNT(*) FROM {table} WHERE board_id='b1'"),
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(n, 0, "{table} 里不应残留 b1");
+        }
+    }
+
+    let missing = star_canvas_lib::remove_board(&database, "ghost").unwrap_err();
+    assert!(missing.contains("不存在"), "{missing}");
+    assert_eq!(fs::read(&ghost_media).unwrap(), b"leave-me", "删不存在的板不能动媒体");
+
+    let last = star_canvas_lib::remove_board(&database, "b2").unwrap_err();
+    assert!(last.contains("至少保留一张画布"), "{last}");
+    assert_eq!(fs::read(&b2_media).unwrap(), b"board-2", "拒绝删最后一张时媒体还在");
+    let conn = database.lock();
+    assert_eq!(db::list_boards(&conn).unwrap().len(), 1);
+    assert_eq!(db::get_board_data(&conn, "b2").unwrap().nodes.len(), 1);
 }
 
 fn walk_files(root: &Path) -> Vec<PathBuf> {
