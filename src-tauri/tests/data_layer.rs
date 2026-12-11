@@ -1265,6 +1265,81 @@ fn multi_board_isolation_delete_guards_and_empty_title() {
     assert_eq!(db::get_board_data(&conn, "b2").unwrap().nodes.len(), 1);
 }
 
+/// 同一套设定集先后导入两块板：每块都是 14/12/5，A 的行不动。
+/// 再导入仍是 14。删掉 A 不带走 B 的媒体。
+#[test]
+fn preset_import_on_two_boards_keeps_each_copy() {
+    let dir = tmp_dir("preset-two");
+    let database = Db::open(&dir).unwrap();
+    let zip_path = dir.join("sheet.zip");
+    build_sheet_zip(&zip_path, "assets/", &layout_sizes());
+    let b_png = {
+        let conn = database.lock();
+        db::create_board(&conn, "board-a", "A", 1).unwrap();
+        db::create_board(&conn, "board-b", "B", 2).unwrap();
+        preset::import_character_sheet(&conn, &dir, "board-a", &zip_path).unwrap();
+        let a_before = serde_json::to_value(db::get_board_data(&conn, "board-a").unwrap()).unwrap();
+        let a_data = db::get_board_data(&conn, "board-a").unwrap();
+        assert_eq!(a_data.nodes.len(), 14);
+        assert_eq!(a_data.edges.len(), 12);
+        assert_eq!(a_data.groups.len(), 5);
+        assert!(a_data.nodes.iter().any(|node| node.id == "preset-s1"));
+
+        preset::import_character_sheet(&conn, &dir, "board-b", &zip_path).unwrap();
+        let a_after = serde_json::to_value(db::get_board_data(&conn, "board-a").unwrap()).unwrap();
+        assert_eq!(a_before, a_after, "导入 B 不能改 A 的节点、连线、分组");
+
+        let b = db::get_board_data(&conn, "board-b").unwrap();
+        assert_eq!(b.nodes.len(), 14);
+        assert_eq!(b.edges.len(), 12);
+        assert_eq!(b.groups.len(), 5);
+        let a_s1 = a_data
+            .nodes
+            .iter()
+            .find(|node| node.preset_key.as_deref() == Some("s1"))
+            .unwrap();
+        let b_s1 = b
+            .nodes
+            .iter()
+            .find(|node| node.preset_key.as_deref() == Some("s1"))
+            .unwrap();
+        assert_eq!(a_s1.id, "preset-s1");
+        assert_eq!(a_s1.board_id, "board-a");
+        assert_ne!(b_s1.id, a_s1.id);
+        assert_eq!(b_s1.board_id, "board-b");
+        assert!(b_s1.image_blob_key.as_deref().unwrap().starts_with("board-b/"));
+
+        preset::import_character_sheet(&conn, &dir, "board-a", &zip_path).unwrap();
+        preset::import_character_sheet(&conn, &dir, "board-b", &zip_path).unwrap();
+        let a_again = db::get_board_data(&conn, "board-a").unwrap();
+        let b_again = db::get_board_data(&conn, "board-b").unwrap();
+        assert_eq!(
+            (a_again.nodes.len(), a_again.edges.len(), a_again.groups.len()),
+            (14, 12, 5)
+        );
+        assert_eq!(
+            (b_again.nodes.len(), b_again.edges.len(), b_again.groups.len()),
+            (14, 12, 5)
+        );
+        assert!(a_again.nodes.iter().any(|node| node.id == "preset-s1"));
+        assert!(b_again.nodes.iter().any(|node| node.id == b_s1.id));
+
+        let key = b_s1.image_blob_key.clone().unwrap();
+        let rel = key.trim_start_matches("board-b/");
+        dir.join("media").join("board-b").join(rel)
+    };
+    let b_bytes = fs::read(&b_png).unwrap();
+    assert!(!b_bytes.is_empty());
+    star_canvas_lib::remove_board(&database, "board-a").unwrap();
+    assert!(!dir.join("media").join("board-a").exists());
+    assert_eq!(fs::read(&b_png).unwrap(), b_bytes, "删 A 不能动 B 的原图");
+    let conn = database.lock();
+    let b = db::get_board_data(&conn, "board-b").unwrap();
+    assert_eq!(b.nodes.len(), 14);
+    assert_eq!(b.edges.len(), 12);
+    assert_eq!(b.groups.len(), 5);
+}
+
 fn walk_files(root: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let Ok(entries) = fs::read_dir(root) else {
