@@ -368,9 +368,17 @@ function pickCharacterSheetZip(): Promise<string | null> {
     input.accept = ".zip,application/zip";
     input.multiple = false;
     let settled = false;
+    // click() 同一轮里的 focus 不算对话框关掉。下一拍之后的 focus 才是。
+    let dialogArmed = false;
+    const armTimer = window.setTimeout(() => {
+      dialogArmed = true;
+    }, 0);
+
     const finish = (file: File | null) => {
       if (settled) return;
       settled = true;
+      window.clearTimeout(armTimer);
+      window.removeEventListener("focus", onFocus);
       input.remove();
       if (!file) {
         resolve(null);
@@ -381,8 +389,20 @@ function pickCharacterSheetZip(): Promise<string | null> {
         () => resolve(null),
       );
     };
+
+    // WebView2 取消文件框时不一定派发 cancel。对话框关掉后窗口会重新得到焦点，
+    // 稍等一会儿让 change 先到；到了点还没有文件，就当作取消。
+    const onFocus = () => {
+      if (!dialogArmed) return;
+      window.setTimeout(() => {
+        if (settled) return;
+        finish(input.files?.[0] ?? null);
+      }, 400);
+    };
+
     input.addEventListener("change", () => finish(input.files?.[0] ?? null));
     input.addEventListener("cancel", () => finish(null));
+    window.addEventListener("focus", onFocus);
     document.body.appendChild(input);
     input.click();
   });

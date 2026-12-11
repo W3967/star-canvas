@@ -189,6 +189,28 @@ pub fn import_character_sheet(
     board_id: &str,
     zip_path: &Path,
 ) -> Result<(), String> {
+    import_character_sheet_placing(conn, data_dir, board_id, zip_path, None)
+}
+
+/// 与 `import_character_sheet` 相同，但在成功落位 `fail_promote_after` 个文件后，
+/// 下一个落位故意失败。失败时库和媒体都回到调用前。只给测试用。
+pub fn import_character_sheet_fail_promote_after(
+    conn: &Connection,
+    data_dir: &Path,
+    board_id: &str,
+    zip_path: &Path,
+    fail_promote_after: usize,
+) -> Result<(), String> {
+    import_character_sheet_placing(conn, data_dir, board_id, zip_path, Some(fail_promote_after))
+}
+
+fn import_character_sheet_placing(
+    conn: &Connection,
+    data_dir: &Path,
+    board_id: &str,
+    zip_path: &Path,
+    fail_promote_after: Option<usize>,
+) -> Result<(), String> {
     let exists: i64 = conn
         .query_row(
             "SELECT COUNT(*) FROM boards WHERE id=?1",
@@ -206,52 +228,41 @@ pub fn import_character_sheet(
     let decoded = read_sheet(zip_path)?;
     let (nodes, edges, groups) = build_board(board_id, &decoded);
 
-    let mut staging: Vec<(PathBuf, PathBuf)> = Vec::new();
-    let write_result = (|| -> Result<(), String> {
-        for sheet in &decoded {
-            let spec = &SHEETS[sheet.spec_index];
-            let node_id = preset_node_id(spec.key);
-            let original = media_path(data_dir, board_id, &format!("{node_id}.png"));
-            let thumb = media_path(data_dir, board_id, &format!("thumb/{node_id}.webp"));
-            staging.push((write_staging(&original, &sheet.bytes)?, original));
-            staging.push((write_staging(&thumb, &sheet.thumb)?, thumb));
-        }
-        Ok(())
-    })();
-    if let Err(err) = write_result {
-        cleanup_staging(&staging);
+    // 先把新文件写到旁边，再挪开旧文件、把新文件落到最终路径，最后才提交数据库。
+    // 落位或提交任何一步失败，都把媒体和库都退回调用前。
+    let mut files = match stage_new_files(data_dir, board_id, &decoded) {
+        Ok(files) => files,
+        Err(err) => return Err(err),
+    };
+    if let Err(err) = place_files(&mut files, fail_promote_after) {
         return Err(err);
     }
 
     if let Err(err) = conn.execute_batch("BEGIN IMMEDIATE") {
-        cleanup_staging(&staging);
+        let _ = undo_placement(&mut files);
         return Err(format!("开始导入事务失败: {err}"));
     }
     let old_keys = match replace_canvas(conn, board_id, &nodes, &edges, &groups) {
         Ok(keys) => keys,
         Err(err) => {
             let _ = conn.execute_batch("ROLLBACK;");
-            cleanup_staging(&staging);
+            let _ = undo_placement(&mut files);
             return Err(err);
         }
     };
     if let Err(err) = conn.execute_batch("COMMIT") {
         let _ = conn.execute_batch("ROLLBACK;");
-        cleanup_staging(&staging);
+        let _ = undo_placement(&mut files);
         return Err(format!("提交导入失败: {err}"));
     }
 
-    if let Err(err) = promote_staging(&staging) {
-        cleanup_staging(&staging);
-        return Err(err);
-    }
-
+    discard_backups(&files);
     let new_keys = blob_keys_of(&nodes);
     for key in old_keys {
         if new_keys.contains(&key) {
             continue;
         }
-        // 模板自己的文件刚刚覆盖过，不能进回收站；只搬走被换掉的用户媒体。
+        // 模板文件已经在最终路径上；这里只搬走不再被引用的用户媒体。
         media::trash_blob(data_dir, &key)?;
     }
     Ok(())
@@ -269,34 +280,168 @@ fn media_path(data_dir: &Path, board_id: &str, rel: &str) -> PathBuf {
     path
 }
 
+struct PlacedFile {
+    staging: PathBuf,
+    final_path: PathBuf,
+    backup: Option<PathBuf>,
+    moved_aside: bool,
+    promoted: bool,
+}
+
+fn sidecar(final_path: &Path, suffix: &str) -> PathBuf {
+    let mut name = final_path
+        .file_name()
+        .unwrap_or_default()
+        .to_os_string();
+    name.push(suffix);
+    final_path.with_file_name(name)
+}
+
+fn stage_new_files(
+    data_dir: &Path,
+    board_id: &str,
+    decoded: &[DecodedSheet],
+) -> Result<Vec<PlacedFile>, String> {
+    let mut files = Vec::with_capacity(decoded.len() * 2);
+    let mut staged: Vec<PathBuf> = Vec::new();
+    let outcome = (|| -> Result<(), String> {
+        for sheet in decoded {
+            let spec = &SHEETS[sheet.spec_index];
+            let node_id = preset_node_id(spec.key);
+            let pairs = [
+                (
+                    media_path(data_dir, board_id, &format!("{node_id}.png")),
+                    sheet.bytes.as_slice(),
+                ),
+                (
+                    media_path(data_dir, board_id, &format!("thumb/{node_id}.webp")),
+                    sheet.thumb.as_slice(),
+                ),
+            ];
+            for (final_path, bytes) in pairs {
+                let staging = write_staging(&final_path, bytes)?;
+                staged.push(staging.clone());
+                files.push(PlacedFile {
+                    staging,
+                    final_path,
+                    backup: None,
+                    moved_aside: false,
+                    promoted: false,
+                });
+            }
+        }
+        Ok(())
+    })();
+    if let Err(err) = outcome {
+        for path in staged {
+            let _ = fs::remove_file(path);
+        }
+        return Err(err);
+    }
+    Ok(files)
+}
+
 fn write_staging(final_path: &Path, bytes: &[u8]) -> Result<PathBuf, String> {
     if let Some(parent) = final_path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("建媒体目录失败: {e}"))?;
     }
-    let mut staged_name = final_path
-        .file_name()
-        .ok_or_else(|| "媒体文件名无效".to_string())?
-        .to_os_string();
-    staged_name.push(".importing");
-    let staging = final_path.with_file_name(staged_name);
+    let staging = sidecar(final_path, ".importing");
     fs::write(&staging, bytes).map_err(|e| format!("写媒体失败: {e}"))?;
     Ok(staging)
 }
 
-fn cleanup_staging(staging: &[(PathBuf, PathBuf)]) {
-    for (tmp, _) in staging {
-        let _ = fs::remove_file(tmp);
+/// 旧文件先挪到 `.preset-bak`，新文件再落到最终路径。
+/// 任一步失败都把已经动过的文件搬回去，调用方看到错误时媒体与调用前一致。
+fn place_files(files: &mut [PlacedFile], fail_after: Option<usize>) -> Result<(), String> {
+    let mut aside_error: Option<String> = None;
+    for file in files.iter_mut() {
+        match move_aside(&file.final_path) {
+            Ok(backup) => {
+                file.backup = backup;
+                file.moved_aside = true;
+            }
+            Err(err) => {
+                aside_error = Some(err);
+                break;
+            }
+        }
+    }
+    if let Some(err) = aside_error {
+        let _ = undo_placement(files);
+        return Err(err);
+    }
+
+    let mut promote_error: Option<String> = None;
+    for (index, file) in files.iter_mut().enumerate() {
+        if fail_after == Some(index) {
+            promote_error = Some("文件落位失败".into());
+            break;
+        }
+        match fs::rename(&file.staging, &file.final_path) {
+            Ok(()) => file.promoted = true,
+            Err(err) => {
+                promote_error = Some(format!("替换媒体失败: {err}"));
+                break;
+            }
+        }
+    }
+    if let Some(err) = promote_error {
+        let _ = undo_placement(files);
+        return Err(err);
+    }
+    Ok(())
+}
+
+fn move_aside(final_path: &Path) -> Result<Option<PathBuf>, String> {
+    let backup = sidecar(final_path, ".preset-bak");
+    if backup.exists() && !final_path.exists() {
+        fs::rename(&backup, final_path).map_err(|e| format!("恢复残留媒体失败: {e}"))?;
+    } else if backup.exists() {
+        fs::remove_file(&backup).map_err(|e| format!("清理残留备份失败: {e}"))?;
+    }
+    if !final_path.exists() {
+        return Ok(None);
+    }
+    fs::rename(final_path, &backup).map_err(|e| format!("挪开原媒体失败: {e}"))?;
+    Ok(Some(backup))
+}
+
+fn undo_placement(files: &mut [PlacedFile]) -> Result<(), String> {
+    let mut error: Option<String> = None;
+    for file in files.iter_mut().rev() {
+        if file.promoted && file.final_path.exists() {
+            if let Err(err) = fs::remove_file(&file.final_path) {
+                error.get_or_insert(format!("回滚新媒体失败: {err}"));
+            }
+        }
+        file.promoted = false;
+        if let Some(backup) = file.backup.take() {
+            if backup.exists() {
+                if file.final_path.exists() {
+                    let _ = fs::remove_file(&file.final_path);
+                }
+                if let Err(err) = fs::rename(&backup, &file.final_path) {
+                    error.get_or_insert(format!("恢复原媒体失败: {err}"));
+                }
+            }
+        }
+        file.moved_aside = false;
+        if file.staging.exists() {
+            let _ = fs::remove_file(&file.staging);
+        }
+    }
+    match error {
+        Some(err) => Err(err),
+        None => Ok(()),
     }
 }
 
-fn promote_staging(staging: &[(PathBuf, PathBuf)]) -> Result<(), String> {
-    for (tmp, final_path) in staging {
-        if final_path.exists() {
-            fs::remove_file(final_path).map_err(|e| format!("替换媒体失败: {e}"))?;
+fn discard_backups(files: &[PlacedFile]) {
+    for file in files {
+        if let Some(backup) = &file.backup {
+            let _ = fs::remove_file(backup);
         }
-        fs::rename(tmp, final_path).map_err(|e| format!("替换媒体失败: {e}"))?;
     }
-    Ok(())
 }
 
 fn blob_keys_of(nodes: &[CanvasNode]) -> HashSet<String> {
