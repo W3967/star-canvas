@@ -11,7 +11,8 @@ const queryClient = new QueryClient();
 
 // P000 对照期专用：素材放在 public/preset-assets（已 gitignore、不随包、不提交），
 // 只在开发模式回填，让画布能看到 S1–S12 的真实效果。
-// 正式形态是用户首次自选设定集导入（HANDOFF 默认决定），导入结果再回填这里。
+// 正式导入走空画布的「恢复预置设定集」（P005）。导入后 getBoard 会用媒体目录
+// 里的原图和缩略图覆盖下面这些开发期 URL。
 if (import.meta.env.DEV) {
   setPresetAssetUrls(
     Object.fromEntries(

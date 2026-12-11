@@ -17,7 +17,7 @@ Windows 桌面 App（Tauri 2 + React + SQLite）。界面与「Muse 空间版」
 | P002 | Rust 数据层：SQLite 六表 / 迁移框架 / 媒体目录 / 缩略图 / 备份 zip | ✅ 已验收 |
 | P003 | 画布引擎 + 前端 `api.ts` 切真实 `invoke` | ✅ 已验收 |
 | P004 | 节点系统 + 媒体 GC（回收站式延迟删除） | ✅ 已验收（拖放/粘贴/视频返工后复验） |
-| **P005** | **模板板导入：设定集压缩包 → S1–S12 板 + 锁定清单 + 血缘连线** | ⏳ **下一步** |
+| **P005** | **模板板导入：设定集压缩包 → S1–S12 板 + 锁定清单 + 血缘连线** | ⏳ **待验收** |
 | P005B | 多画布：新建 / 切换 / 重命名 / 删除，与空间版对齐（[技术卡](docs/P005B-多画布技术卡.md)） | 📋 技术卡已就绪，P005 后、P006 前 |
 | P006 | 对话抽屉接 DeepSeek 文本通道 | 未开始 |
 | P007 | 百炼万相生图通道 + 任务队列 + 费用护栏 | 未开始 |
@@ -51,7 +51,7 @@ Rust 侧测试：
 
 ```bash
 cd src-tauri
-cargo test --test data_layer        # 10 个数据层/GC 测试
+cargo test --test data_layer        # 15 个：数据层 / GC / 模板板导入
 ```
 
 > **环境坑**：`cargo` 不在当前 shell 的 PATH 里时，先
@@ -80,7 +80,8 @@ src-tauri/
   src/media.rs      媒体目录 / 缩略图 / 回收站
   src/gc.rs         删节点与撤销时的媒体回收
   src/backup.rs     备份 zip 导入导出 + 留底
-  src/lib.rs        窗口/托盘/单实例 + 21 个 invoke 命令
+  src/preset.rs     设定集 zip → S1–S12 模板板（P005）
+  src/lib.rs        窗口/托盘/单实例 + invoke 命令
   tests/data_layer.rs
 docs/               每张卡的记录 + 源码通读笔记
 scripts/            截图 / 验收 / 造数据脚本
@@ -108,7 +109,7 @@ shots/              历次验收截图
 - **下载原图**走 `URL.createObjectURL + <a download>`，在 WebView2 里通常不弹保存对话框，
   需要换成 `tauri-plugin-dialog` 原生保存（未做）。
 - 单板模式（`ensure_default_board` 兜底取第一块板），多板切换未做——已排 [P005B 多画布技术卡](docs/P005B-多画布技术卡.md)，P005 后执行。
-- `seed_preset` 目前明确抛错 —— 模板板导入属于 P005。
+- 空画布上的「恢复预置设定集」会打开系统文件框导入设定集 zip（P005，待验收）。这块板如果已经有节点、连线或分组，导入会把它们换掉；对话消息和任务记录保留。
 - 备份留底目录留最近 3 份；媒体 GC 用回收站延迟 7 天。
 - 空间版并排对照截图仍缺（需要原作者提供同视口截图）。
 

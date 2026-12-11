@@ -9,6 +9,7 @@ pub mod backup;
 pub mod db;
 pub mod gc;
 pub mod media;
+pub mod preset;
 
 use base64::Engine as _;
 use db::{
@@ -754,6 +755,34 @@ fn retry_task(state: State<AppState>, task_id: String) -> Result<serde_json::Val
 
 // --- 开发/验收辅助 ---------------------------------------------------------
 
+/// 导入设定集压缩包，把这块板的节点/连线/分组换成 S1–S12 模板板。
+///
+/// 压缩包字节由前端在用户选完文件后传来（空画布按钮弹出系统文件框，不改 App.tsx）。
+/// 板上已有的节点、连线、分组会被换掉；消息和任务记录保留。
+/// 压缩包不合法时在写库前失败，原内容不动。
+#[tauri::command]
+fn seed_preset(
+    state: State<AppState>,
+    board_id: String,
+    zip_base64: String,
+) -> Result<serde_json::Value, String> {
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(zip_base64.as_bytes())
+        .map_err(|e| format!("设定集压缩包解码失败: {e}"))?;
+    if bytes.len() > 120 * 1024 * 1024 {
+        return Err("设定集压缩包过大，已拒绝导入".into());
+    }
+    let tmp = state.db.data_dir.join(".preset-import.zip");
+    std::fs::write(&tmp, &bytes).map_err(|e| format!("暂存设定集失败: {e}"))?;
+    let result = {
+        let conn = state.db.lock();
+        preset::import_character_sheet(&conn, &state.db.data_dir, &board_id, &tmp)
+    };
+    let _ = std::fs::remove_file(&tmp);
+    result?;
+    Ok(serde_json::json!({ "ok": true }))
+}
+
 /// 生成 N 个测试节点，专门用于 P003 的 500 节点性能验收。
 #[tauri::command]
 fn bench_seed(state: State<AppState>, board_id: String, count: i64) -> Result<i64, String> {
@@ -917,6 +946,7 @@ pub fn run() {
             cancel_task,
             retry_task,
             bench_seed,
+            seed_preset,
         ])
         .run(tauri::generate_context!())
         .expect("星空画布启动失败");
