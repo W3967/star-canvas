@@ -12,7 +12,7 @@
 // make_thumbnail（最长边 720 的无损 webp）。节点高度按原图像素比例算。
 use crate::db::{self, CanvasEdge, CanvasGroup, CanvasNode};
 use crate::media;
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{Cursor, Read};
@@ -226,11 +226,14 @@ fn import_character_sheet_placing(
     }
 
     let decoded = read_sheet(zip_path)?;
-    let (nodes, edges, groups) = build_board(board_id, &decoded);
+    // 节点/连线/分组的 id 是全局主键。第一张板沿用 P005 的 preset-s1 这套；
+    // 别的板若这些 id 已被占用，就用带本板 id 的新键，避免 upsert 改到别人的行。
+    let ids = resolve_sheet_ids(conn, board_id)?;
+    let (nodes, edges, groups) = build_board(board_id, &decoded, &ids);
 
     // 先把新文件写到旁边，再挪开旧文件、把新文件落到最终路径，最后才提交数据库。
     // 落位或提交任何一步失败，都把媒体和库都退回调用前。
-    let mut files = match stage_new_files(data_dir, board_id, &decoded) {
+    let mut files = match stage_new_files(data_dir, board_id, &decoded, &ids) {
         Ok(files) => files,
         Err(err) => return Err(err),
     };
@@ -268,8 +271,181 @@ fn import_character_sheet_placing(
     Ok(())
 }
 
-fn preset_node_id(key: &str) -> String {
+fn legacy_node_id(key: &str) -> String {
     format!("preset-{key}")
+}
+
+/// 一块板自己的模板 id。节点、连线、分组三张表的主键都是全局的，
+/// 所以第二块板不能再写 `preset-s1`，否则 ON CONFLICT 只改到第一块板的行，
+/// 而且不会改 `board_id`。
+struct SheetIds {
+    node: HashMap<String, String>,
+    group: HashMap<String, String>,
+    edge: HashMap<String, String>,
+}
+
+impl SheetIds {
+    fn node(&self, key: &str) -> &str {
+        self.node.get(key).map(String::as_str).expect("preset node id")
+    }
+    fn group(&self, legacy: &str) -> &str {
+        self.group.get(legacy).map(String::as_str).expect("preset group id")
+    }
+    fn edge(&self, legacy: &str) -> &str {
+        self.edge.get(legacy).map(String::as_str).expect("preset edge id")
+    }
+}
+
+fn resolve_sheet_ids(conn: &Connection, board_id: &str) -> Result<SheetIds, String> {
+    let mut ids = SheetIds {
+        node: HashMap::new(),
+        group: HashMap::new(),
+        edge: HashMap::new(),
+    };
+    for spec in SHEETS {
+        ids.node.insert(spec.key.to_string(), resolve_image_node(conn, board_id, spec.key)?);
+    }
+    ids.node.insert(
+        "label".into(),
+        resolve_text_node(conn, board_id, "label", LABEL_TITLE)?,
+    );
+    ids.node.insert(
+        "checklist".into(),
+        resolve_text_node(conn, board_id, "checklist", CHECKLIST_TITLE)?,
+    );
+
+    ids.group.insert(
+        "preset-group-base".into(),
+        resolve_group(conn, board_id, "preset-group-base", "基准与锁定")?,
+    );
+    for group in MIDDLE {
+        ids.group.insert(
+            group.id.to_string(),
+            resolve_group(conn, board_id, group.id, group.title)?,
+        );
+    }
+    ids.group.insert(
+        "preset-group-results".into(),
+        resolve_group(conn, board_id, "preset-group-results", "生成结果")?,
+    );
+
+    let s1 = ids.node("s1").to_string();
+    let checklist = ids.node("checklist").to_string();
+    for spec in SHEETS.iter().skip(1) {
+        let legacy = format!("preset-edge-s1-{}", spec.key);
+        let to_id = ids.node(spec.key).to_string();
+        let id = resolve_edge(conn, board_id, &legacy, &s1, &to_id, "参考")?;
+        ids.edge.insert(legacy, id);
+    }
+    let lock = resolve_edge(conn, board_id, "preset-edge-lock", &checklist, &s1, "锁定")?;
+    ids.edge.insert("preset-edge-lock".into(), lock);
+    Ok(ids)
+}
+
+fn resolve_image_node(conn: &Connection, board_id: &str, key: &str) -> Result<String, String> {
+    if let Some(id) = query_string(
+        conn,
+        "SELECT id FROM nodes WHERE board_id=?1 AND preset_key=?2",
+        &[board_id, key],
+    )? {
+        return Ok(id);
+    }
+    let legacy = legacy_node_id(key);
+    claim_id(conn, "nodes", board_id, &legacy)
+}
+
+fn resolve_text_node(
+    conn: &Connection,
+    board_id: &str,
+    key: &str,
+    title: &str,
+) -> Result<String, String> {
+    let legacy = legacy_node_id(key);
+    if let Some(id) = query_string(
+        conn,
+        "SELECT id FROM nodes WHERE board_id=?1 AND id=?2",
+        &[board_id, &legacy],
+    )? {
+        return Ok(id);
+    }
+    if let Some(id) = query_string(
+        conn,
+        "SELECT id FROM nodes WHERE board_id=?1 AND kind='text' AND title=?2",
+        &[board_id, title],
+    )? {
+        return Ok(id);
+    }
+    claim_id(conn, "nodes", board_id, &legacy)
+}
+
+fn resolve_group(
+    conn: &Connection,
+    board_id: &str,
+    legacy: &str,
+    title: &str,
+) -> Result<String, String> {
+    if let Some(id) = query_string(
+        conn,
+        "SELECT id FROM groups WHERE board_id=?1 AND id=?2",
+        &[board_id, legacy],
+    )? {
+        return Ok(id);
+    }
+    if let Some(id) = query_string(
+        conn,
+        "SELECT id FROM groups WHERE board_id=?1 AND title=?2",
+        &[board_id, title],
+    )? {
+        return Ok(id);
+    }
+    claim_id(conn, "groups", board_id, legacy)
+}
+
+fn resolve_edge(
+    conn: &Connection,
+    board_id: &str,
+    legacy: &str,
+    from_id: &str,
+    to_id: &str,
+    label: &str,
+) -> Result<String, String> {
+    if let Some(id) = query_string(
+        conn,
+        "SELECT id FROM edges WHERE board_id=?1 AND from_id=?2 AND to_id=?3 AND label=?4",
+        &[board_id, from_id, to_id, label],
+    )? {
+        return Ok(id);
+    }
+    if let Some(id) = query_string(
+        conn,
+        "SELECT id FROM edges WHERE board_id=?1 AND id=?2",
+        &[board_id, legacy],
+    )? {
+        return Ok(id);
+    }
+    claim_id(conn, "edges", board_id, legacy)
+}
+
+/// 这套 legacy id 还没人用，或已经属于这块板，就继续用它（P005 已导入的板重导仍是 preset-s1）。
+/// 被别的板占了就加上本板 id，避免主键冲突把行改到别人头上。
+fn claim_id(conn: &Connection, table: &str, board_id: &str, legacy: &str) -> Result<String, String> {
+    let owner = match table {
+        "nodes" => query_string(conn, "SELECT board_id FROM nodes WHERE id=?1", &[legacy])?,
+        "edges" => query_string(conn, "SELECT board_id FROM edges WHERE id=?1", &[legacy])?,
+        "groups" => query_string(conn, "SELECT board_id FROM groups WHERE id=?1", &[legacy])?,
+        _ => return Err(format!("未知表 {table}")),
+    };
+    match owner {
+        Some(owner) if owner != board_id => Ok(format!("{legacy}--{board_id}")),
+        _ => Ok(legacy.to_string()),
+    }
+}
+
+fn query_string(conn: &Connection, sql: &str, params: &[&str]) -> Result<Option<String>, String> {
+    let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
+    stmt.query_row(rusqlite::params_from_iter(params.iter()), |row| row.get(0))
+        .optional()
+        .map_err(|e| e.to_string())
 }
 
 fn media_path(data_dir: &Path, board_id: &str, rel: &str) -> PathBuf {
@@ -301,13 +477,14 @@ fn stage_new_files(
     data_dir: &Path,
     board_id: &str,
     decoded: &[DecodedSheet],
+    ids: &SheetIds,
 ) -> Result<Vec<PlacedFile>, String> {
     let mut files = Vec::with_capacity(decoded.len() * 2);
     let mut staged: Vec<PathBuf> = Vec::new();
     let outcome = (|| -> Result<(), String> {
         for sheet in decoded {
             let spec = &SHEETS[sheet.spec_index];
-            let node_id = preset_node_id(spec.key);
+            let node_id = ids.node(spec.key);
             let pairs = [
                 (
                     media_path(data_dir, board_id, &format!("{node_id}.png")),
@@ -698,16 +875,19 @@ struct Frame {
     pos: Vec<(String, f64, f64)>,
 }
 
-fn arrange(sizes: &HashMap<String, (f64, f64)>) -> (HashMap<String, Geom>, Vec<Frame>) {
+fn arrange(
+    sizes: &HashMap<String, (f64, f64)>,
+    ids: &SheetIds,
+) -> (HashMap<String, Geom>, Vec<Frame>) {
     let size_of = |id: &str| sizes.get(id).copied().unwrap_or((TEXT_W, 200.0));
-    let label_id = preset_node_id("label");
-    let checklist_id = preset_node_id("checklist");
-    let s1_id = preset_node_id("s1");
+    let label_id = ids.node("label").to_string();
+    let checklist_id = ids.node("checklist").to_string();
+    let s1_id = ids.node("s1").to_string();
 
     let base_items = vec![
         (label_id.clone(), size_of(&label_id)),
-        (checklist_id, size_of(&preset_node_id("checklist"))),
-        (s1_id, size_of(&preset_node_id("s1"))),
+        (checklist_id, size_of(ids.node("checklist"))),
+        (s1_id, size_of(ids.node("s1"))),
     ];
     let base_items: Vec<(String, f64, f64)> = base_items
         .into_iter()
@@ -720,7 +900,7 @@ fn arrange(sizes: &HashMap<String, (f64, f64)>) -> (HashMap<String, Geom>, Vec<F
     let (base_w, base_h, base_pos) = pack_group(&base_items, base_max);
 
     let mut frames = vec![Frame {
-        id: "preset-group-base".into(),
+        id: ids.group("preset-group-base").to_string(),
         title: "基准与锁定".into(),
         color: "#f2c572".into(),
         x: 0.0,
@@ -739,7 +919,7 @@ fn arrange(sizes: &HashMap<String, (f64, f64)>) -> (HashMap<String, Geom>, Vec<F
             .keys
             .iter()
             .map(|key| {
-                let id = preset_node_id(key);
+                let id = ids.node(key).to_string();
                 let (w, h) = size_of(&id);
                 (id, w, h)
             })
@@ -749,7 +929,7 @@ fn arrange(sizes: &HashMap<String, (f64, f64)>) -> (HashMap<String, Geom>, Vec<F
         }
         let (w, h, pos) = pack_group(&items, MIDDLE_ROW_MAX);
         frames.push(Frame {
-            id: group.id.into(),
+            id: ids.group(group.id).to_string(),
             title: group.title.into(),
             color: group.color.into(),
             x: middle_x,
@@ -765,7 +945,7 @@ fn arrange(sizes: &HashMap<String, (f64, f64)>) -> (HashMap<String, Geom>, Vec<F
 
     let (results_w, results_h, results_pos) = pack_group(&[], 1150.0);
     frames.push(Frame {
-        id: "preset-group-results".into(),
+        id: ids.group("preset-group-results").to_string(),
         title: "生成结果".into(),
         color: "#e79ec4".into(),
         x: middle_x + middle_w + COLUMN_GAP,
@@ -802,26 +982,34 @@ fn arrange(sizes: &HashMap<String, (f64, f64)>) -> (HashMap<String, Geom>, Vec<F
 fn build_board(
     board_id: &str,
     decoded: &[DecodedSheet],
+    ids: &SheetIds,
 ) -> (Vec<CanvasNode>, Vec<CanvasEdge>, Vec<CanvasGroup>) {
     let mut sizes = HashMap::new();
     for sheet in decoded {
         let spec = &SHEETS[sheet.spec_index];
         let (w, h) = image_size(sheet.natural_w, sheet.natural_h);
-        sizes.insert(preset_node_id(spec.key), (w, h));
+        sizes.insert(ids.node(spec.key).to_string(), (w, h));
     }
-    sizes.insert(preset_node_id("label"), (TEXT_W, 150.0));
-    sizes.insert(preset_node_id("checklist"), (TEXT_W, 300.0));
-    let (geom, frames) = arrange(&sizes);
+    sizes.insert(ids.node("label").to_string(), (TEXT_W, 150.0));
+    sizes.insert(ids.node("checklist").to_string(), (TEXT_W, 300.0));
+    let (geom, frames) = arrange(&sizes, ids);
 
     let mut nodes = Vec::with_capacity(14);
     for (index, sheet) in decoded.iter().enumerate() {
         let spec = &SHEETS[sheet.spec_index];
-        let id = preset_node_id(spec.key);
+        let id = ids.node(spec.key).to_string();
         let place = geom.get(&id).expect("image placed");
-        nodes.push(image_node(board_id, spec, sheet, place, (index as i64) + 1));
+        nodes.push(image_node(
+            board_id,
+            spec,
+            sheet,
+            &id,
+            place,
+            (index as i64) + 1,
+        ));
     }
-    let label_id = preset_node_id("label");
-    let checklist_id = preset_node_id("checklist");
+    let label_id = ids.node("label").to_string();
+    let checklist_id = ids.node("checklist").to_string();
     nodes.push(text_node(
         board_id,
         &label_id,
@@ -839,12 +1027,13 @@ fn build_board(
         14,
     ));
 
-    let s1 = preset_node_id("s1");
+    let s1 = ids.node("s1").to_string();
     let mut edges = Vec::with_capacity(12);
     for spec in SHEETS.iter().skip(1) {
-        let to_id = preset_node_id(spec.key);
+        let legacy = format!("preset-edge-s1-{}", spec.key);
+        let to_id = ids.node(spec.key).to_string();
         edges.push(CanvasEdge {
-            id: format!("preset-edge-s1-{}", spec.key),
+            id: ids.edge(&legacy).to_string(),
             board_id: board_id.to_string(),
             from_id: s1.clone(),
             to_id,
@@ -852,7 +1041,7 @@ fn build_board(
         });
     }
     edges.push(CanvasEdge {
-        id: "preset-edge-lock".into(),
+        id: ids.edge("preset-edge-lock").to_string(),
         board_id: board_id.to_string(),
         from_id: checklist_id,
         to_id: s1,
@@ -880,12 +1069,12 @@ fn image_node(
     board_id: &str,
     spec: &SheetSpec,
     sheet: &DecodedSheet,
+    id: &str,
     place: &Geom,
     z: i64,
 ) -> CanvasNode {
-    let id = preset_node_id(spec.key);
     CanvasNode {
-        id: id.clone(),
+        id: id.to_string(),
         board_id: board_id.to_string(),
         kind: "image".into(),
         title: spec.title.into(),
