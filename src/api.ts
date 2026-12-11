@@ -299,6 +299,8 @@ export interface SendMessageArgs {
 export interface SendMessageResult {
   taskNodeId: string | null;
   wakeState: WakeState;
+  /** 对话模式已经写入助手回复。图片/视频没有这个字段，仍是排队。 */
+  replied?: boolean;
 }
 
 export interface StarCanvasApi {
