@@ -149,7 +149,16 @@ export interface Conversation {
 
 // --- 各方法入参（形状取自 App.tsx / ChatDrawer.tsx 调用点）------------------
 
+export interface BoardMeta {
+  id: string;
+  title: string;
+  createdAt: number;
+  updatedAt: number;
+  archived: boolean;
+}
+
 export interface UpdateNodeArgs {
+  boardId: string;
   id: string;
   title?: string;
   body?: string;
@@ -169,6 +178,7 @@ export interface GeometryItem {
 }
 
 export interface CreateTextNodeArgs {
+  boardId: string;
   title: string;
   body: string;
   x: number;
@@ -180,6 +190,7 @@ export interface CreateTextNodeArgs {
 
 /** App.tsx:2222 —— 上传图片节点，字节经 base64 交给数据层落媒体。 */
 export interface CreateImageNodeArgs {
+  boardId: string;
   title: string;
   filename: string;
   mime: string;
@@ -197,6 +208,7 @@ export interface CreateImageNodeArgs {
 
 /** App.tsx:2185 —— 上传视频节点，附带海报帧。 */
 export interface CreateVideoNodeArgs {
+  boardId: string;
   title: string;
   filename: string;
   mime: string;
@@ -215,6 +227,7 @@ export interface CreateVideoNodeArgs {
 
 /** App.tsx:3389 */
 export interface CreateGroupArgs {
+  boardId: string;
   title: string;
   nodeIds: string[];
   x: number;
@@ -226,6 +239,7 @@ export interface CreateGroupArgs {
 
 /** App.tsx:3400 */
 export interface UpdateGroupArgs {
+  boardId: string;
   id: string;
   title?: string;
   color?: string;
@@ -237,6 +251,7 @@ export interface UpdateGroupArgs {
 
 /** App.tsx:2102 / LayoutResult（第 879-881 行） */
 export interface ApplyLayoutArgs {
+  boardId: string;
   nodeUpdates: {
     id: string;
     x: number;
@@ -259,6 +274,7 @@ export interface ApplyLayoutArgs {
 
 /** App.tsx:2050 / 2084 */
 export interface UpdateStackArgs {
+  boardId: string;
   assignments: {
     id: string;
     stackId: string | null;
@@ -270,6 +286,7 @@ export interface UpdateStackArgs {
 
 /** ChatDrawer.tsx:173 */
 export interface SendMessageArgs {
+  boardId: string;
   body: string;
   refNodeIds: string[];
   mode: GenMode;
@@ -285,36 +302,49 @@ export interface SendMessageResult {
 }
 
 export interface StarCanvasApi {
-  getBoard(args: Record<string, never>): Promise<Board>;
-  getConversation(args: Record<string, never>): Promise<Conversation>;
+  listBoards(args: Record<string, never>): Promise<BoardMeta[]>;
+  ensureDefaultBoard(args: Record<string, never>): Promise<BoardMeta>;
+  createBoard(args: { title: string }): Promise<BoardMeta>;
+  renameBoard(args: { boardId: string; title: string }): Promise<{ ok: true }>;
+  deleteBoard(args: { boardId: string }): Promise<{ ok: true }>;
+  /** 弹出设定集文件框。取消返回 null，Promise 总会结束。 */
+  pickPresetZip(args: Record<string, never>): Promise<string | null>;
+  getBoard(args: { boardId: string }): Promise<Board>;
+  getConversation(args: { boardId: string }): Promise<Conversation>;
   updateNode(args: UpdateNodeArgs): Promise<{ ok: true }>;
-  updateGeometry(args: { items: GeometryItem[] }): Promise<{ ok: true }>;
-  deleteNodes(args: { ids: string[] }): Promise<{ ok: true }>;
+  updateGeometry(args: { boardId: string; items: GeometryItem[] }): Promise<{ ok: true }>;
+  deleteNodes(args: { boardId: string; ids: string[] }): Promise<{ ok: true }>;
   duplicateNodes(args: {
+    boardId: string;
     ids: string[];
     dx: number;
     dy: number;
   }): Promise<{ ids: string[] }>;
   createEdge(args: {
+    boardId: string;
     fromId: string;
     toId: string;
     label: EdgeLabel;
   }): Promise<{ id: string; created: boolean }>;
-  updateEdge(args: { id: string; label: EdgeLabel }): Promise<{ ok: true }>;
-  deleteEdge(args: { id: string }): Promise<{ ok: true }>;
+  updateEdge(args: { boardId: string; id: string; label: EdgeLabel }): Promise<{ ok: true }>;
+  deleteEdge(args: { boardId: string; id: string }): Promise<{ ok: true }>;
   createTextNode(args: CreateTextNodeArgs): Promise<{ id: string }>;
   createImageNode(args: CreateImageNodeArgs): Promise<{ id: string }>;
   createVideoNode(args: CreateVideoNodeArgs): Promise<{ id: string }>;
   createGroup(args: CreateGroupArgs): Promise<{ id: string }>;
   updateGroup(args: UpdateGroupArgs): Promise<{ ok: true }>;
-  deleteGroup(args: { id: string }): Promise<{ ok: true }>;
+  deleteGroup(args: { boardId: string; id: string }): Promise<{ ok: true }>;
   applyLayout(args: ApplyLayoutArgs): Promise<{ ok: true }>;
   updateStack(args: UpdateStackArgs): Promise<{ ok: true }>;
-  restoreBoard(args: Snapshot): Promise<{ ok: true }>;
-  seedPreset(args: Record<string, never>): Promise<{ ok: true }>;
+  restoreBoard(args: { boardId: string; snapshot: Snapshot }): Promise<{ ok: true }>;
+  /**
+   * 没传 zipBase64 时弹出系统文件框，把设定集导入 boardId 这块板。
+   * 传了 zipBase64 就不再弹框（新建预置板已经选过文件）。
+   */
+  seedPreset(args: { boardId: string; zipBase64?: string }): Promise<{ ok: true }>;
   sendMessage(args: SendMessageArgs): Promise<SendMessageResult>;
-  cancelTask(args: { taskId: string }): Promise<{ ok: true }>;
-  retryTask(args: { taskId: string; wake: boolean }): Promise<{
+  cancelTask(args: { boardId: string; taskId: string }): Promise<{ ok: true }>;
+  retryTask(args: { boardId: string; taskId: string; wake: boolean }): Promise<{
     wakeState: WakeState;
   }>;
 }
@@ -331,18 +361,10 @@ export type ApiResponse<T, K extends keyof T> = T[K] extends (
 
 // --- Tauri invoke 实现 ------------------------------------------------------
 //
-// 保持方法名/入参/返回形状与空间版一致，App.tsx 一行不用改。
-// 单板模式：前端不传 boardId，首次调用时 ensure_default_board 兜底。
+// 每次调用都带上发起时的 boardId，不在这里缓存「当前板」。
+// 切板之后，已经发出去的请求仍写回原来那块板。
 
-let cachedBoardId: string | null = null;
 let cachedDataDir: string | null = null;
-
-async function boardId(): Promise<string> {
-  if (cachedBoardId) return cachedBoardId;
-  const board = await invoke<{ id: string }>("ensure_default_board");
-  cachedBoardId = board.id;
-  return cachedBoardId;
-}
 
 async function dataDir(): Promise<string> {
   if (cachedDataDir) return cachedDataDir;
@@ -434,8 +456,34 @@ function decorateNode(raw: Record<string, unknown>, dir: string): CanvasNode {
 
 function createTauriApi(): StarCanvasApi {
   return {
-    async getBoard() {
-      const id = await boardId();
+    async listBoards() {
+      return invoke<BoardMeta[]>("list_boards");
+    },
+
+    async ensureDefaultBoard() {
+      return invoke<BoardMeta>("ensure_default_board");
+    },
+
+    async createBoard(args) {
+      return invoke<BoardMeta>("create_board", { title: args.title });
+    },
+
+    async renameBoard(args) {
+      await invoke("rename_board", { id: args.boardId, title: args.title });
+      return { ok: true as const };
+    },
+
+    async deleteBoard(args) {
+      await invoke("delete_board", { id: args.boardId });
+      return { ok: true as const };
+    },
+
+    async pickPresetZip() {
+      return pickCharacterSheetZip();
+    },
+
+    async getBoard(args) {
+      const id = args.boardId;
       const dir = await dataDir();
       const data = await invoke<Board & { board?: unknown }>("get_board_data", {
         boardId: id,
@@ -453,30 +501,29 @@ function createTauriApi(): StarCanvasApi {
       };
     },
 
-    async getConversation() {
-      const id = await boardId();
-      return invoke<Conversation>("get_conversation", { boardId: id });
+    async getConversation(args) {
+      return invoke<Conversation>("get_conversation", { boardId: args.boardId });
     },
 
     async updateNode(args: UpdateNodeArgs) {
-      const { id, ...patch } = args;
-      await invoke("update_node", { boardId: await boardId(), id, patch });
+      const { boardId, id, ...patch } = args;
+      await invoke("update_node", { boardId, id, patch });
       return { ok: true as const };
     },
 
-    async updateGeometry(args: { items: GeometryItem[] }) {
-      await invoke("update_geometry", { boardId: await boardId(), items: args.items });
+    async updateGeometry(args: { boardId: string; items: GeometryItem[] }) {
+      await invoke("update_geometry", { boardId: args.boardId, items: args.items });
       return { ok: true as const };
     },
 
-    async deleteNodes(args: { ids: string[] }) {
-      await invoke("delete_nodes", { boardId: await boardId(), ids: args.ids });
+    async deleteNodes(args: { boardId: string; ids: string[] }) {
+      await invoke("delete_nodes", { boardId: args.boardId, ids: args.ids });
       return { ok: true as const };
     },
 
-    async duplicateNodes(args: { ids: string[]; dx: number; dy: number }) {
+    async duplicateNodes(args: { boardId: string; ids: string[]; dx: number; dy: number }) {
       const ids = await invoke<string[]>("duplicate_nodes", {
-        boardId: await boardId(),
+        boardId: args.boardId,
         ids: args.ids,
         dx: args.dx,
         dy: args.dy,
@@ -484,28 +531,28 @@ function createTauriApi(): StarCanvasApi {
       return { ids };
     },
 
-    async createEdge(args: { fromId: string; toId: string; label: EdgeLabel }) {
+    async createEdge(args: { boardId: string; fromId: string; toId: string; label: EdgeLabel }) {
       return invoke<{ id: string; created: boolean }>("create_edge", {
-        boardId: await boardId(),
+        boardId: args.boardId,
         fromId: args.fromId,
         toId: args.toId,
         label: args.label,
       });
     },
 
-    async updateEdge(args: { id: string; label: EdgeLabel }) {
+    async updateEdge(args: { boardId: string; id: string; label: EdgeLabel }) {
       await invoke("update_edge", { id: args.id, label: args.label });
       return { ok: true as const };
     },
 
-    async deleteEdge(args: { id: string }) {
+    async deleteEdge(args: { boardId: string; id: string }) {
       await invoke("delete_edge", { id: args.id });
       return { ok: true as const };
     },
 
     async createTextNode(args: CreateTextNodeArgs) {
       const id = await invoke<string>("create_text_node", {
-        boardId: await boardId(),
+        boardId: args.boardId,
         title: args.title,
         body: args.body,
         x: args.x,
@@ -519,7 +566,7 @@ function createTauriApi(): StarCanvasApi {
 
     async createImageNode(args: CreateImageNodeArgs) {
       const id = await invoke<string>("create_image_node", {
-        boardId: await boardId(),
+        boardId: args.boardId,
         title: args.title,
         filename: args.filename,
         mime: args.mime,
@@ -538,7 +585,7 @@ function createTauriApi(): StarCanvasApi {
 
     async createVideoNode(args: CreateVideoNodeArgs) {
       const id = await invoke<string>("create_video_node", {
-        boardId: await boardId(),
+        boardId: args.boardId,
         title: args.title,
         filename: args.filename,
         mime: args.mime,
@@ -559,7 +606,7 @@ function createTauriApi(): StarCanvasApi {
 
     async createGroup(args: CreateGroupArgs) {
       const id = await invoke<string>("create_group", {
-        boardId: await boardId(),
+        boardId: args.boardId,
         title: args.title,
         color: args.color,
         x: args.x,
@@ -572,40 +619,42 @@ function createTauriApi(): StarCanvasApi {
     },
 
     async updateGroup(args: UpdateGroupArgs) {
-      const { id, ...patch } = args;
-      await invoke("update_group", { boardId: await boardId(), id, patch });
+      const { boardId, id, ...patch } = args;
+      await invoke("update_group", { boardId, id, patch });
       return { ok: true as const };
     },
 
-    async deleteGroup(args: { id: string }) {
-      await invoke("delete_group", { boardId: await boardId(), id: args.id });
+    async deleteGroup(args: { boardId: string; id: string }) {
+      await invoke("delete_group", { boardId: args.boardId, id: args.id });
       return { ok: true as const };
     },
 
     async applyLayout(args: ApplyLayoutArgs) {
-      await invoke("apply_layout", { boardId: await boardId(), args });
+      const { boardId, ...layout } = args;
+      await invoke("apply_layout", { boardId, args: layout });
       return { ok: true as const };
     },
 
     async updateStack(args: UpdateStackArgs) {
-      await invoke("update_stack", { boardId: await boardId(), args });
+      const { boardId, ...stack } = args;
+      await invoke("update_stack", { boardId, args: stack });
       return { ok: true as const };
     },
 
-    async restoreBoard(snapshot: Snapshot) {
-      await invoke("restore_board", { boardId: await boardId(), snapshot });
+    async restoreBoard(args: { boardId: string; snapshot: Snapshot }) {
+      await invoke("restore_board", { boardId: args.boardId, snapshot: args.snapshot });
       return { ok: true as const };
     },
 
-    async seedPreset() {
-      // 空画布上的「恢复预置设定集」会进到这里。用系统文件框选 zip，
-      // 不改 App.tsx 的按钮。取消或压缩包不合法都抛错，不假装已经摆好。
-      const zipBase64 = await pickCharacterSheetZip();
+    async seedPreset(args: { boardId: string; zipBase64?: string }) {
+      // 空画布按钮不传 zip：这里弹系统文件框。新建预置板已经选过文件，把字节直接传进来。
+      // 取消或压缩包不合法都抛错，不假装已经摆好。
+      const zipBase64 = args.zipBase64 ?? (await pickCharacterSheetZip());
       if (!zipBase64) {
         throw new Error("没有选择设定集压缩包");
       }
       try {
-        await invoke("seed_preset", { boardId: await boardId(), zipBase64 });
+        await invoke("seed_preset", { boardId: args.boardId, zipBase64 });
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         throw new Error(message);
@@ -615,7 +664,7 @@ function createTauriApi(): StarCanvasApi {
 
     async sendMessage(args: SendMessageArgs) {
       return invoke<SendMessageResult>("send_message", {
-        boardId: await boardId(),
+        boardId: args.boardId,
         body: args.body,
         refNodeIds: args.refNodeIds,
         mode: args.mode,
@@ -626,21 +675,23 @@ function createTauriApi(): StarCanvasApi {
       });
     },
 
-    async cancelTask(args: { taskId: string }) {
-      await invoke("cancel_task", { taskId: args.taskId });
+    async cancelTask(args: { boardId: string; taskId: string }) {
+      await invoke("cancel_task", { taskId: args.taskId, boardId: args.boardId });
       return { ok: true as const };
     },
 
-    async retryTask(args: { taskId: string; wake: boolean }) {
-      return invoke<{ wakeState: WakeState }>("retry_task", { taskId: args.taskId });
+    async retryTask(args: { boardId: string; taskId: string; wake: boolean }) {
+      return invoke<{ wakeState: WakeState }>("retry_task", {
+        taskId: args.taskId,
+        boardId: args.boardId,
+      });
     },
   };
 }
 
 export const api: StarCanvasApi = createTauriApi();
 
-/** 调试用：清掉缓存的 boardId（换板/重置时调用）。 */
+/** 调试用：清掉缓存的数据目录。板 id 不缓存在这里。 */
 export function resetApiCache(): void {
-  cachedBoardId = null;
   cachedDataDir = null;
 }
