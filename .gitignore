@@ -1,0 +1,20 @@
+node_modules
+dist
+dist-ssr
+*.local
+.DS_Store
+
+# Rust / Tauri 构建产物
+src-tauri/target
+src-tauri/gen/schemas
+
+# 素材由用户自选导入，不随包、不提交（HANDOFF 红线）
+public/preset-assets
+
+# 临时日志与测试产物
+*.log
+*.err
+test-media/
+
+# 图标源图要提交（icons/ 由它生成）
+!icon-source.png

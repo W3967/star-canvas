@@ -1,0 +1,117 @@
+@import "tailwindcss";
+
+@theme {
+  --text-xs: 12px;
+  --text-xs--line-height: 16px;
+  --text-sm: 14px;
+  --text-sm--line-height: 20px;
+  --text-base: 16px;
+  --text-base--line-height: 24px;
+  --text-lg: 18px;
+  --text-lg--line-height: 28px;
+  --text-xl: 20px;
+  --text-xl--line-height: 28px;
+  --text-2xl: 24px;
+  --text-2xl--line-height: 32px;
+}
+
+/* 未晞的星空画布: a deep-navy starry night in both system modes — the night
+   sky is the requested look, warm lamplight amber is the accent. */
+:root {
+  color-scheme: dark;
+  --bg: #0a1226;
+  --bg-deep: #060c1d;
+  --surface: #16223f;
+  --surface-raised: #1c2a4d;
+  --text: #eef1ff;
+  --dim: #93a3cc;
+  --border: #2b3c68;
+  --accent: #f2c572;
+  --accent-deep: #e8a94e;
+  --on-accent: #2a1c05;
+  --violet: #9b8cf2;
+  --radius: 14px;
+  --space-surface: var(--surface);
+  --space-surface-alt: var(--surface-raised);
+  --space-muted: var(--dim);
+  --space-border: var(--border);
+  --space-accent: var(--accent);
+  --font-display: "Songti SC", "STSong", "SimSun", Georgia, serif;
+  --font-body: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei",
+    "Noto Sans SC", system-ui, sans-serif;
+}
+
+html,
+body {
+  background: var(--bg-deep);
+  font-family: var(--font-body);
+  overscroll-behavior: none;
+}
+
+/* Phone tap targets: at least 32px tall. */
+@layer base {
+  button,
+  [role="button"],
+  select,
+  summary,
+  input:not([type="checkbox"], [type="radio"]) {
+    min-height: 2rem;
+  }
+}
+
+/* Zoom slider: warm thumb on a navy track. */
+input[type="range"].zoom-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--border);
+  outline: none;
+  min-height: 0;
+}
+input[type="range"].zoom-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  background: var(--accent);
+  border: 2px solid #0a1226;
+  box-shadow: 0 0 0 1px var(--accent-deep), 0 2px 8px rgb(0 0 0 / 0.45);
+  cursor: pointer;
+}
+input[type="range"].zoom-slider::-moz-range-thumb {
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  background: var(--accent);
+  border: 2px solid #0a1226;
+  box-shadow: 0 0 0 1px var(--accent-deep);
+  cursor: pointer;
+}
+
+@keyframes canvas-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+.canvas-fade-in {
+  animation: canvas-fade-in 180ms ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .canvas-fade-in {
+    animation: none;
+  }
+}
+
+/* 空间版靠 tailwindcss-safe-area 插件提供 pb-safe（App.tsx 4 处、ChatDrawer 1 处）。
+   Tauri 桌面端没有刘海/手势条，给等价定义：桌面即普通底部内边距，
+   1.25rem 与调用处同排的 p-5 同量级，保持原视觉。
+   刻意写成未分层 CSS —— 分层（@layer utilities）内的 p-5 不会反过来盖掉它。 */
+.pb-safe {
+  padding-bottom: max(1.25rem, env(safe-area-inset-bottom, 0px));
+}

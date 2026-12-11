@@ -1,0 +1,31 @@
+{
+  "name": "star-canvas",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview --port 5273 --strictPort",
+    "typecheck": "tsc --noEmit",
+    "tauri": "tauri",
+    "desktop": "tauri dev",
+    "package": "tauri build"
+  },
+  "dependencies": {
+    "@tanstack/react-query": "5.100.10",
+    "@tauri-apps/api": "^2.9.0",
+    "react": "19.2.5",
+    "react-dom": "19.2.5"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "4.1.13",
+    "@tauri-apps/cli": "^2.9.0",
+    "@types/react": "19.2.14",
+    "@types/react-dom": "19.2.3",
+    "@vitejs/plugin-react": "^5.0.4",
+    "tailwindcss": "4.1.13",
+    "typescript": "5.6.3",
+    "vite": "^7.1.12"
+  }
+}

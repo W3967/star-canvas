@@ -1,0 +1,126 @@
+# 星空画布 · star-canvas
+
+> 一张只属于彼此的创作画布：参考图、锁定项、提示词、生成结果、废图、定稿全部变成节点连成血缘链；
+> 数据全在本机，零账号、零云同步。
+
+Windows 桌面 App（Tauri 2 + React + SQLite）。界面与「Muse 空间版」**逐字节同款**，
+不是"风格相近"，是同一份源码换数据层。
+
+---
+
+## 当前进度
+
+| 卡 | 内容 | 状态 |
+|---|---|---|
+| P000 | UI 同款移植（逐字搬运 `App.tsx` / `ChatDrawer.tsx` / `theme.css`） | ✅ 已验收 |
+| P001 | 工程骨架：Tauri 2 / 窗口 / 托盘 / 单实例 / NSIS 打包 | ✅ 已验收 |
+| P002 | Rust 数据层：SQLite 六表 / 迁移框架 / 媒体目录 / 缩略图 / 备份 zip | ✅ 已验收 |
+| P003 | 画布引擎 + 前端 `api.ts` 切真实 `invoke` | ✅ 已验收 |
+| P004 | 节点系统 + 媒体 GC（回收站式延迟删除） | ✅ 已验收（拖放/粘贴/视频返工后复验） |
+| **P005** | **模板板导入：设定集压缩包 → S1–S12 板 + 锁定清单 + 血缘连线** | ⏳ **下一步** |
+| P006 | 对话抽屉接 DeepSeek 文本通道 | 未开始 |
+| P007 | 百炼万相生图通道 + 任务队列 + 费用护栏 | 未开始 |
+| P008 | 一致性清单定稿纪律 + 用量统计 + 设置页 | 未开始 |
+
+详细记录在 [`docs/`](docs/)。
+
+---
+
+## 技术栈（已锁定，勿更换）
+
+- **壳**：Tauri 2.13（Rust 1.100 / MSVC）+ WebView2
+- **前端**：React 19.2.5 + TypeScript 5.6.3 + Vite 7 + Tailwind CSS 4.1.13 + TanStack Query 5.100.10
+- **画布**：自研（DOM 节点 + SVG 连线）—— **禁止引入 tldraw**（许可证问题）
+- **数据**：SQLite（rusqlite `bundled`，六表）+ 文件目录存媒体，原图不进库
+- **备份**：zip（库 + media + manifest）
+
+---
+
+## 快速开始
+
+```bash
+npm install                 # 依赖（esbuild / tailwind oxide 需要 approve install scripts）
+npm run dev                 # 纯前端 Vite（无 Tauri，数据层会失败）
+npm run desktop             # Tauri dev（真正能跑数据层）
+npm run typecheck           # tsc --noEmit
+npm run package             # 打包 NSIS 安装包 → src-tauri/target/release/bundle/nsis/
+```
+
+Rust 侧测试：
+
+```bash
+cd src-tauri
+cargo test --test data_layer        # 10 个数据层/GC 测试
+```
+
+> **环境坑**：`cargo` 不在当前 shell 的 PATH 里时，先
+> `$env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"`（rustup 只写了用户级 PATH，老终端看不到）。
+
+> **测试二进制位置奇怪**：`cargo test` 的产物在
+> `src-tauri/target/debug/build/star-canvas/<hash>/out/data_layer-*.exe`（build script 的 out 目录），
+> 不在常规的 `debug/deps/`。
+
+---
+
+## 目录结构
+
+```
+src/
+  App.tsx           画布本体（5636 行，空间版源码逐字移植，除 import 与 FIELDS 外未改）
+  ChatDrawer.tsx    对话抽屉（空间版源码移植）
+  theme.css         设计令牌（逐字）
+  api.ts            数据层接口 + Tauri invoke 实现（22 个方法，形状与空间版一致）
+  presets.ts        S1–S12 素材映射（素材不随包，运行时回填）
+  lib/compat.tsx    OneScreen / bytesToBase64 的本地等价实现
+  lib/fields.ts     actionFields 宏的等价常量
+  lib/mockBackend.ts P000 期的内存 mock（已不启用，留作参考）
+src-tauri/
+  src/db.rs         六表 schema + 迁移 + CRUD + 语义操作
+  src/media.rs      媒体目录 / 缩略图 / 回收站
+  src/gc.rs         删节点与撤销时的媒体回收
+  src/backup.rs     备份 zip 导入导出 + 留底
+  src/lib.rs        窗口/托盘/单实例 + 21 个 invoke 命令
+  tests/data_layer.rs
+docs/               每张卡的记录 + 源码通读笔记
+scripts/            截图 / 验收 / 造数据脚本
+shots/              历次验收截图
+```
+
+---
+
+## 铁律（改动前必须看）
+
+1. **UI 同款**：`App.tsx` / `ChatDrawer.tsx` / `theme.css` 的 JSX、className、内联样式、图标路径、设计令牌
+   **逐字保留**。允许的差异只有三处：原生窗口框、Windows 字体落点、桌面专属交互只增不改位。
+   任何视觉改动先报批。
+2. **素材不随包**：S1–S12 不在仓库、不进安装包。`vite.config.ts` 里 `publicDir: command === "serve" ? "public" : false`
+   就是干这个的 —— 别改回去，否则安装包会从 2MB 涨到 26MB。
+3. **不用假进度**：没有真实通道就不许显示「生成中 / 已通知未晞」。任务状态必须是真实的。
+   `send_message` 的 `wakeState` 恒为 `queued`。
+4. **密钥不进前端**：API Key 用 DPAPI 加密存 Rust 侧，永不进 JS 明文、永不进日志、永不提交。
+5. **每张卡验收通过才进下一张**，范围外的新想法记进 ROADMAP，不插队。
+
+---
+
+## 已知问题 / 待办
+
+- **下载原图**走 `URL.createObjectURL + <a download>`，在 WebView2 里通常不弹保存对话框，
+  需要换成 `tauri-plugin-dialog` 原生保存（未做）。
+- 单板模式（`ensure_default_board` 兜底取第一块板），多板切换未做。
+- `seed_preset` 目前明确抛错 —— 模板板导入属于 P005。
+- 备份留底目录留最近 3 份；媒体 GC 用回收站延迟 7 天。
+- 空间版并排对照截图仍缺（需要原作者提供同视口截图）。
+
+---
+
+## 给接手开发的 AI
+
+1. **先读** [`docs/源码通读笔记.md`](docs/源码通读笔记.md) —— 里面有 `App.tsx` 的完整结构地图、
+   16 个写死数值、7 种手势、快捷键全表，以及两条方法论教训（别用 grep 代替通读、别用单点观察判断阻塞）。
+2. **再看**最近一张卡的 `docs/P00X-*记录.md`，了解当前状态与遗留。
+3. 改 UI 前先确认不违反「铁律 1」；改数据层前先跑 `cargo test --test data_layer`。
+4. 验收统一用 `scripts/shot-attach.mjs`（WebView2 CDP 截图，不受窗口遮挡影响）。
+
+## License
+
+MIT

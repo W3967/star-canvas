@@ -1,0 +1,35 @@
+[package]
+name = "star-canvas"
+version = "0.1.0"
+description = "星空画布 · 兰未晞的独立无限画布"
+authors = ["W3967"]
+edition = "2021"
+rust-version = "1.77"
+
+# Tauri 2 在移动端需要一个 cdylib，桌面端只是 rlib；
+# 三种 crate-type 一起给是官方模板的写法，Windows 打包只用到 rlib。
+[lib]
+name = "star_canvas_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+# tray-icon：托盘；其余按需在 P002 起加
+tauri = { version = "2", features = ["protocol-asset", "tray-icon"] }
+tauri-plugin-single-instance = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# P002 数据层
+rusqlite = { version = "0.32", features = ["bundled"] }   # bundled：自带 SQLite，不依赖系统库
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+zip = { version = "2", default-features = false, features = ["deflate"] }
+base64 = "0.22"
+
+[profile.release]
+# 安装包尽量小：发布版开 LTO + 去符号（体积换编译时间，一期可接受）
+lto = true
+codegen-units = 1
+strip = true
