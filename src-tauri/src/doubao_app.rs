@@ -19,7 +19,6 @@
 // 已知代价：客户端得开着；生成期间键盘鼠标会被短暂接管；自动化操作客户端的合规性
 // 由使用者自己判断（代码里不隐藏这一点）。
 use crate::media;
-use base64::Engine as _;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::io::Read;
@@ -76,7 +75,10 @@ fn default_send_button() -> Vec<String> {
     ]
 }
 fn default_gen_marks() -> Vec<String> {
-    vec!["rc_gen_image".into(), "byteimg.com".into()]
+    // 只认生成图的专有路径。
+    // 早先还写了 "byteimg.com"（豆包通用 CDN），结果把页面上的 UI 图标
+    // 当成生成结果下载了下来（实测抓到一张 320×320 的聊天气泡图标当"作品"）。
+    vec!["rc_gen_image".into()]
 }
 fn default_exclude_marks() -> Vec<String> {
     vec![
@@ -135,8 +137,10 @@ pub struct DoubaoAppConfig {
     pub exe: Option<PathBuf>,
     /// 单张图最多等多久。默认 15 分钟 —— 客户端界面上能看到进度，不用急着判失败。
     pub timeout: Duration,
-    /// 参考图压缩后的上限（字节）。实测 2.3MB 拖不进去，压到 500KB 以内稳
+    /// 参考图压缩后的上限（字节）
     pub max_upload_bytes: usize,
+    /// 数据目录（参考图要落成临时文件才能拖进去）
+    pub data_dir: PathBuf,
     pub selectors: Selectors,
 }
 
@@ -164,6 +168,7 @@ impl DoubaoAppConfig {
             exe,
             timeout: Duration::from_secs(timeout_secs),
             max_upload_bytes: 500 * 1024,
+            data_dir: data_dir.to_path_buf(),
             selectors: Selectors::load(data_dir),
         }
     }
@@ -484,27 +489,77 @@ fn generate_once(
         _ => (820, 741),
     };
 
-    for (idx, (name, bytes)) in ref_images.iter().enumerate().take(4) {
-        let compressed = match compress_for_upload(bytes, 1024, config.max_upload_bytes) {
-            Ok(b) => b,
-            Err(err) => {
-                eprintln!("[doubao-app] 参考图 {name} 压缩失败，跳过: {err}");
-                continue;
+    // 参考图：压缩 → 落成临时文件 → 用**真实文件路径**一次拖进输入框。
+    //
+    // 这里的做法是实测出来的（2026-12-12）：
+    //   - `items` 里传 base64：豆包**不认**，输入框根本不进图（偶尔碰巧成功一次，
+    //     所以早先误判成"能用"，导致参考图实际没生效、生成的图和参考图无关）
+    //   - `files` 里传本地文件路径：可靠，而且一次能传多张
+    let upload_dir = config.data_dir.join("uploads-tmp");
+    let mut uploaded: Vec<PathBuf> = Vec::new();
+    if !ref_images.is_empty() {
+        if let Err(err) = std::fs::create_dir_all(&upload_dir) {
+            eprintln!("[doubao-app] 建上传临时目录失败: {err}");
+        }
+        for (idx, (name, bytes)) in ref_images.iter().enumerate().take(10) {
+            let compressed = match compress_for_upload(bytes, 1024, config.max_upload_bytes) {
+                Ok(b) => b,
+                Err(err) => {
+                    eprintln!("[doubao-app] 参考图 {name} 压缩失败，跳过: {err}");
+                    continue;
+                }
+            };
+            let path = upload_dir.join(format!("ref-{}.jpg", idx + 1));
+            match std::fs::write(&path, &compressed) {
+                Ok(()) => uploaded.push(path),
+                Err(err) => eprintln!("[doubao-app] 写参考图 {name} 失败: {err}"),
             }
-        };
-        let b64 = base64::engine::general_purpose::STANDARD.encode(&compressed);
-        let drag = json!({
-            "items": [{ "mimeType": "image/jpeg", "data": b64, "base64": true, "title": format!("ref{}.jpg", idx + 1) }],
-            "dragOperationsMask": 1
-        });
+        }
+    }
+
+    if !uploaded.is_empty() {
+        let files: Vec<String> = uploaded.iter().map(|p| p.display().to_string()).collect();
+        let want = files.len();
+        let drag = json!({ "items": [], "files": files, "dragOperationsMask": 1 });
         for ty in ["dragEnter", "dragOver", "drop"] {
             let _ = cdp.call(
                 "Input.dispatchDragEvent",
                 json!({ "type": ty, "x": drop_x, "y": drop_y, "data": drag }),
             );
-            std::thread::sleep(Duration::from_millis(400));
+            std::thread::sleep(Duration::from_millis(600));
         }
-        std::thread::sleep(Duration::from_millis(1200));
+
+        // 等它们真的进了输入框（输入区出现 count 个 blob: 缩略图），最多等 30 秒。
+        // 这一步不能省：拖放是"发了命令就返回"，不确认的话后面发消息可能一张图都没带上。
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let got: usize = loop {
+            std::thread::sleep(Duration::from_millis(800));
+            let n = cdp
+                .eval(
+                    "(() => [...document.querySelectorAll('img')]\
+                       .filter((i) => String(i.src || '').startsWith('blob:')).length)()",
+                )
+                .ok()
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0) as usize;
+            if n >= want || Instant::now() > deadline {
+                break n;
+            }
+        };
+        if got < want {
+            eprintln!("[doubao-app] 参考图只进去 {got}/{want} 张，用进去的那部分继续");
+        }
+        // 拖完了就能删临时文件（Chromium 已经读过内容）
+        for path in &uploaded {
+            let _ = std::fs::remove_file(path);
+        }
+        if got == 0 {
+            return Err(
+                "参考图一张都没能上传到豆包输入框。客户端界面变了？\
+                 （上传靠把本地文件拖进输入框，选择器见 doubao-app.json）"
+                    .into(),
+            );
+        }
     }
 
     cdp.call("Input.insertText", json!({ "text": prompt }))
