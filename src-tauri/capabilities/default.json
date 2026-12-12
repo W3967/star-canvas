@@ -3,5 +3,5 @@
   "identifier": "default",
   "description": "星空画布主窗口默认权限（P001 只给 core 基础能力；P002 起按需追加）",
   "windows": ["main"],
-  "permissions": ["core:default"]
+  "permissions": ["core:default", "notification:default"]
 }
