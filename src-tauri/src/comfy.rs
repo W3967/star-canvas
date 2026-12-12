@@ -275,9 +275,10 @@ fn collect_images(config: &ComfyConfig, entry: &Value) -> Result<Vec<GeneratedIm
                 return Err(format!("结果图 {filename} 是空的"));
             }
             out.push(GeneratedImage {
+                // ComfyUI 的 SaveImage 一般输出 PNG，但工作流里换了节点就未必，
+                // 按字节嗅探兜住
+                mime: crate::media::sniff_image_mime(&bytes).to_string(),
                 bytes,
-                // ComfyUI 的 SaveImage 输出 PNG
-                mime: "image/png".into(),
                 filename: filename.to_string(),
             });
         }

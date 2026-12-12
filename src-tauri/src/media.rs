@@ -87,6 +87,29 @@ pub fn delete_board_media(data_dir: &Path, board_id: &str) -> Result<(), String>
     Ok(())
 }
 
+/// 按文件头嗅探图片格式。
+///
+/// 为什么要嗅探而不是信通道自己的说法：实测火山方舟 Seedream 的 `b64_json`
+/// 里没有格式字段，返回的字节其实是 **JPEG**，而代码原先写死 `image/png`
+/// —— 结果 JPEG 被存成 `.png`。浏览器靠 magic bytes 还能显示，但导出、
+/// 交给别的软件就会认错格式（2026-12-12 实测踩到）。
+pub fn sniff_image_mime(bytes: &[u8]) -> &'static str {
+    if bytes.len() >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF {
+        return "image/jpeg";
+    }
+    if bytes.len() >= 8 && &bytes[0..8] == b"\x89PNG\r\n\x1a\n" {
+        return "image/png";
+    }
+    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return "image/webp";
+    }
+    if bytes.len() >= 6 && (&bytes[0..6] == b"GIF87a" || &bytes[0..6] == b"GIF89a") {
+        return "image/gif";
+    }
+    // 认不出来就退回老默认值，至少不破坏现有链路
+    "image/png"
+}
+
 /// 由原图字节生成缩略图（webp 无损）。
 ///
 /// 说明：空间版在浏览器里用 `canvas.toBlob("image/webp", 0.82)` 做有损压缩；

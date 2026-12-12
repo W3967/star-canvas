@@ -160,17 +160,15 @@ pub fn generate(data_dir: &std::path::Path, config: &DoubaoConfig, req: &DoubaoR
                 let bytes = base64::engine::general_purpose::STANDARD
                     .decode(b64)
                     .map_err(|e| format!("豆包图片 base64 解码失败: {e}"))?;
-                out.push(DoubaoImage {
-                    bytes,
-                    mime: "image/png".into(),
-                });
+                // 实测 Seedream 返回的是 JPEG（b64_json 里没有格式字段），
+                // 按字节嗅探，别写死 png
+                let mime = crate::media::sniff_image_mime(&bytes).to_string();
+                out.push(DoubaoImage { bytes, mime });
             } else if let Some(raw_url) = item.get("url").and_then(|v| v.as_str()) {
                 // 服务端只给了 URL：再下载一次
                 let bytes = download(&agent, raw_url)?;
-                out.push(DoubaoImage {
-                    bytes,
-                    mime: "image/png".into(),
-                });
+                let mime = crate::media::sniff_image_mime(&bytes).to_string();
+                out.push(DoubaoImage { bytes, mime });
             }
         }
     }
