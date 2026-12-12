@@ -664,6 +664,8 @@ async fn send_message(
     wake: bool,
     // 生图通道：comfy（默认）/ doubao。P007B 起可扩展。
     channel: Option<String>,
+    // Tauri 注入，用于生成完成后弹系统通知
+    app: tauri::AppHandle,
 ) -> Result<serde_json::Value, String> {
     let db = state.db.clone();
     drop(state);
@@ -696,8 +698,9 @@ async fn send_message(
                 if let Some(task_id) = enqueued.get("taskId").and_then(|v| v.as_str()) {
                     let task_id = task_id.to_string();
                     let db_task = db.clone();
+                    let app_task = app.clone();
                     tauri::async_runtime::spawn_blocking(move || {
-                        if let Err(err) = crate::queue::run_image_task(&db_task, &task_id) {
+                        if let Err(err) = crate::queue::run_image_task(&db_task, &task_id, Some(app_task)) {
                             eprintln!("[queue] 任务 {task_id} 执行失败: {err}");
                         }
                     });
@@ -858,14 +861,31 @@ fn cancel_task(
 }
 
 #[tauri::command]
-fn retry_task(
-    state: State<AppState>,
+async fn retry_task(
+    state: State<'_, AppState>,
     task_id: String,
     board_id: Option<String>,
+    app: tauri::AppHandle,
 ) -> Result<serde_json::Value, String> {
-    let conn = state.db.lock();
-    touch_task(&conn, &task_id, board_id.as_deref(), "pending")?;
-    Ok(serde_json::json!({ "wakeState": "queued" }))
+    let db = state.db.clone();
+    drop(state);
+    tauri::async_runtime::spawn_blocking(move || {
+        {
+            let conn = db.lock();
+            touch_task(&conn, &task_id, board_id.as_deref(), "pending")?;
+        }
+        // P007：重试要真的重新投递进队列，不能只把状态改回 pending 就完事。
+        let db_task = db.clone();
+        let task_id_task = task_id.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            if let Err(err) = crate::queue::run_image_task(&db_task, &task_id_task, Some(app)) {
+                eprintln!("[queue] 重试任务 {task_id_task} 失败: {err}");
+            }
+        });
+        Ok(serde_json::json!({ "wakeState": "queued" }))
+    })
+    .await
+    .map_err(|err| format!("重试被中断: {err}"))?
 }
 
 // --- 开发/验收辅助 ---------------------------------------------------------
@@ -970,6 +990,8 @@ pub fn run() {
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
             reveal_main_window(app);
         }))
+        // P007：生成完成/失败弹系统通知
+        .plugin(tauri_plugin_notification::init())
         .setup(|app| {
             // ---- 数据目录：%APPDATA%/star-canvas ----
             let data_dir = app
@@ -988,8 +1010,9 @@ pub fn run() {
             }
             // P007：把上次没跑完的生图任务重新排上（进程死掉时卡在 generating 的也重跑）
             let db_resume = database.clone();
+            let app_resume = app.handle().clone();
             tauri::async_runtime::spawn_blocking(move || {
-                match crate::queue::resume_pending(&db_resume) {
+                match crate::queue::resume_pending(&db_resume, Some(app_resume)) {
                     Ok(n) if n > 0 => eprintln!("[queue] 恢复 {n} 个未完成的任务"),
                     Err(err) => eprintln!("[queue] 恢复任务失败: {err}"),
                     _ => {}

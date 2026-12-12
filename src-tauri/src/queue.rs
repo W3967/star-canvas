@@ -95,8 +95,25 @@ fn next_result_position(db: &Db, board_id: &str) -> (f64, f64, i64) {
     (max_right + 80.0, 0.0, max_z)
 }
 
+/// 弹系统通知。失败不致命，忽略即可（用户可能没授通知权限）。
+fn notify(app: &Option<tauri::AppHandle>, title: &str, body: &str) {
+    use tauri_plugin_notification::NotificationExt;
+    if let Some(app) = app {
+        let _ = app
+            .notification()
+            .builder()
+            .title(title)
+            .body(body)
+            .show();
+    }
+}
+
 /// 跑一个图片任务。返回 () 表示走完流程（成功或失败都已写库）。
-pub fn run_image_task(db: &Db, task_id: &str) -> Result<(), String> {
+pub fn run_image_task(
+    db: &Db,
+    task_id: &str,
+    app: Option<tauri::AppHandle>,
+) -> Result<(), String> {
     let task = {
         let conn = db.lock();
         db::get_task(&conn, task_id)?
@@ -173,6 +190,7 @@ pub fn run_image_task(db: &Db, task_id: &str) -> Result<(), String> {
         Ok(images) => {
             if images.is_empty() {
                 let _ = set_task_status(db, task_id, "failed", Some("生图通道没有返回图片"), None);
+                notify(&app, "生成失败", "生图通道没有返回图片");
                 return Ok(());
             }
             let mut created = Vec::new();
@@ -181,18 +199,36 @@ pub fn run_image_task(db: &Db, task_id: &str) -> Result<(), String> {
                     Ok(node_id) => created.push(node_id),
                     Err(err) => {
                         let _ = set_task_status(db, task_id, "failed", Some(&err), None);
+                        notify(&app, "生成失败", &err);
                         return Ok(());
                     }
                 }
             }
             set_task_status(db, task_id, "completed", None, Some(created))?;
+            // 出图要一两分钟，用户切走了也该知道好了
+            notify(
+                &app,
+                "未晞画好了",
+                "结果已落到画布右侧，点开看看",
+            );
         }
         Err(err) => {
             // 失败原因原文保留，前端任务卡直接显示
             let _ = set_task_status(db, task_id, "failed", Some(&err), None);
+            notify(&app, "生成失败", &clip_for_notify(&err));
         }
     }
     Ok(())
+}
+
+/// 通知正文别太长（系统通知会被截断得很丑）。
+fn clip_for_notify(text: &str) -> String {
+    let flat = text.replace('\n', " ");
+    if flat.chars().count() <= 120 {
+        flat
+    } else {
+        flat.chars().take(120).collect::<String>() + "…"
+    }
 }
 
 /// 把一张结果图落成节点：存媒体 → 建缩略图 → 建节点 → 连参考线。
@@ -290,7 +326,7 @@ fn fit_size(natural_w: i64, natural_h: i64, max_w: f64, max_h: f64) -> (f64, f64
 }
 
 /// 启动时把上次没跑完的任务重新排上（进程死掉时 generating 的会重跑）。
-pub fn resume_pending(db: &Db) -> Result<usize, String> {
+pub fn resume_pending(db: &Db, app: Option<tauri::AppHandle>) -> Result<usize, String> {
     let tasks = {
         let conn = db.lock();
         db::list_tasks_needing_run(&conn)?
@@ -299,8 +335,9 @@ pub fn resume_pending(db: &Db) -> Result<usize, String> {
     for task in tasks {
         let db = db.clone();
         let task_id = task.id.clone();
+        let app = app.clone();
         tauri::async_runtime::spawn_blocking(move || {
-            if let Err(err) = run_image_task(&db, &task_id) {
+            if let Err(err) = run_image_task(&db, &task_id, app) {
                 eprintln!("[queue] 恢复任务 {task_id} 失败: {err}");
             }
         });
