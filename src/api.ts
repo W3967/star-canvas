@@ -294,6 +294,8 @@ export interface SendMessageArgs {
   count: number;
   durationTier: DurationTier;
   wake: boolean;
+  /** 生图通道：comfy（默认）/ doubao。P007B 起可扩展。 */
+  channel?: string;
 }
 
 export interface SendMessageResult {
@@ -674,6 +676,7 @@ function createTauriApi(): StarCanvasApi {
         count: args.count,
         durationTier: args.durationTier,
         wake: args.wake,
+        channel: args.channel ?? "comfy",
       });
     },
 
