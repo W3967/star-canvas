@@ -45,7 +45,7 @@ export function QuickComposer({ open, refs, busy, onCancel, onSubmit }: QuickCom
   return (
     <div
       data-canvas-ui
-      className="canvas-fade-in absolute bottom-[136px] left-1/2 z-40 w-[min(560px,92%)] -translate-x-1/2 rounded-2xl border border-[var(--border)] p-2.5 shadow-2xl backdrop-blur"
+      className="canvas-fade-in absolute bottom-6 left-1/2 z-40 w-[min(560px,92%)] -translate-x-1/2 rounded-2xl border border-[var(--border)] p-2.5 shadow-2xl backdrop-blur"
       style={{ background: "rgba(16,26,52,0.96)" }}
       role="dialog"
       aria-label="快捷输入"

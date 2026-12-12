@@ -4693,7 +4693,7 @@ export function App() {
           )}
 
           {/* selection + button (continue from selection) */}
-          {bboxScreen && selectedIds.length > 0 && !connectDrag && (
+          {bboxScreen && selectedIds.length > 0 && !connectDrag && !composer && (
             <div data-canvas-ui className="absolute z-30" style={{ left: bboxScreen.right + 26, top: bboxScreen.midY }}>
               <button
                 type="button"
