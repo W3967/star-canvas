@@ -1341,7 +1341,8 @@ export function App() {
   const [quickGen, setQuickGen] = useState<{ nodeId: string; sx: number; sy: number } | null>(null);
   const [quickGenBusy, setQuickGenBusy] = useState(false);
   // P012d：按住空格松手弹出的快捷输入（空格+拖动仍然是平移）
-  const [composer, setComposer] = useState<{ refIds: string[] } | null>(null);
+  // 只存「开没开」，参考图不存快照 —— 跟着当前选中实时变，换选中的卡片时缩略图跟着换。
+  const [composerOpen, setComposerOpen] = useState(false);
   const [composerBusy, setComposerBusy] = useState(false);
   // P012a：左侧边栏展开/收起。状态存 settings.json（老配置没有这个键时读到「展开」）。
   const [boardDialog, setBoardDialog] = useState<
@@ -2596,13 +2597,14 @@ export function App() {
   // 所以对话记录、任务状态、结果落位全都复用，不另起一套。
   const submitComposer = async (text: string) => {
     const boardId = boardIdRef.current;
-    const refIds = composer?.refIds ?? [];
+    // 用提交这一刻的选中，而不是弹出时的快照（中间可能换过卡片）
+    const refIds = [...selectedIdsRef.current];
     const body = text.trim();
     if (!boardId || !body) return;
     // 恰好选中一张卡片 → 新卡片长在它右边（和卡片加号一致）；
     // 选了好几张或没选 → 按对话式落位，不猜。
     const anchorId = refIds.length === 1 ? refIds[0] : undefined;
-    setComposer(null);
+    setComposerOpen(false);
     setComposerBusy(true);
     try {
       pushHistory();
@@ -2685,7 +2687,7 @@ export function App() {
 
       if (event.key === "Escape") {
         // P012d：快捷输入条开着时，Esc 先关它
-        if (composer) setComposer(null);
+        if (composerOpen) setComposerOpen(false);
         else if (chatOpen && !contextMenu && !addMenu) setChatOpen(false);
         else if (contextMenu) setContextMenu(null);
         else if (addMenu) setAddMenu(null);
@@ -2799,7 +2801,7 @@ export function App() {
         chatOpen ||
         settingsOpen ||
         boardDialog ||
-        composer
+        composerOpen
       ) {
         return;
       }
@@ -2813,7 +2815,8 @@ export function App() {
       ) {
         return;
       }
-      setComposer({ refIds: [...selectedIdsRef.current] });
+      // 只标记「打开」；参考图由当前选中实时派生，换选卡片时缩略图会跟着换
+      setComposerOpen(true);
       setHintVisible(false);
     };
     window.addEventListener("keydown", onKeyDown);
@@ -2830,7 +2833,7 @@ export function App() {
     addMenu,
     plusMenuOpen,
     quickGen,
-    composer,
+    composerOpen,
     searchOpen,
     galleryStackId,
     lightbox,
@@ -4722,15 +4725,15 @@ export function App() {
             </div>
           )}
 
-          {/* P012d：按住空格松手弹出的快捷输入条 */}
+          {/* P012d：按住空格松手弹出的快捷输入条。参考图跟着当前选中实时变。 */}
           <QuickComposer
-            open={composer !== null}
-            refs={(composer?.refIds ?? [])
+            open={composerOpen}
+            refs={selectedIds
               .map((id) => nodeById.get(id))
               .filter((n): n is CanvasNode => n !== undefined)
               .map((n) => ({ id: n.id, title: n.title, thumbUrl: n.thumbUrl ?? null }))}
             busy={composerBusy}
-            onCancel={() => setComposer(null)}
+            onCancel={() => setComposerOpen(false)}
             onSubmit={(text) => void submitComposer(text)}
           />
 
@@ -4741,7 +4744,7 @@ export function App() {
           )}
 
           {/* selection + button (continue from selection) */}
-          {bboxScreen && selectedIds.length > 0 && !connectDrag && !composer && (
+          {bboxScreen && selectedIds.length > 0 && !connectDrag && !composerOpen && (
             <div data-canvas-ui className="absolute z-30" style={{ left: bboxScreen.right + 26, top: bboxScreen.midY }}>
               <button
                 type="button"
