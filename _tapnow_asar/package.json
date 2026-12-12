@@ -1,0 +1,15 @@
+{
+  "name": "@tap/desktop",
+  "version": "0.4.385",
+  "minDesktopVersion": "0.4.99",
+  "private": true,
+  "description": "TapNow Electron desktop shell",
+  "type": "commonjs",
+  "main": "dist/entry.cjs",
+  "dependencies": {
+    "@sentry/electron": "6.11.0",
+    "electron-updater": "^6.8.3",
+    "extract-zip": "^2.0.1",
+    "yauzl": "2.10.0"
+  }
+}
