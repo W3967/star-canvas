@@ -29,9 +29,10 @@ impl DoubaoConfig {
                 .unwrap_or_else(|_| "https://ark.cn-beijing.volces.com/api/v3".into())
                 .trim_end_matches('/')
                 .to_string(),
-            // 账号开通的模型 ID 可能不同，用环境变量覆盖
+            // 账号实际开通的是 flash（2026-12-12 探得：5-5 / 5-0-pro 均 ModelNotOpen）。
+            // 账号开通的模型可能变，用环境变量覆盖。
             model: std::env::var("STAR_CANVAS_ARK_MODEL")
-                .unwrap_or_else(|_| "doubao-seedream-4-0-250828".into()),
+                .unwrap_or_else(|_| "doubao-seedream-5-0-flash-260915".into()),
             timeout: Duration::from_secs(180),
         }
     }

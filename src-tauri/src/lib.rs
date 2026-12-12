@@ -662,6 +662,8 @@ async fn send_message(
     count: i64,
     duration_tier: String,
     wake: bool,
+    // 生图通道：comfy（默认）/ doubao。P007B 起可扩展。
+    channel: Option<String>,
 ) -> Result<serde_json::Value, String> {
     let db = state.db.clone();
     drop(state);
@@ -686,6 +688,7 @@ async fn send_message(
                 &ratio,
                 count,
                 &duration_tier,
+                channel.as_deref(),
             )?;
             // P007：图片任务投进后台队列——先返回给前端（状态是 pending），
             // 真正的生图在另一个 blocking 线程里跑，前端 4s 轮询看状态推进。
@@ -717,6 +720,7 @@ pub fn enqueue_media_message(
     ratio: &str,
     count: i64,
     duration_tier: &str,
+    channel: Option<&str>,
 ) -> Result<serde_json::Value, String> {
     let conn = database.lock();
     let now = now_ms();
@@ -796,8 +800,8 @@ pub fn enqueue_media_message(
             ref_node_ids: ref_node_ids.to_vec(),
             result_node_ids: vec![],
             error: None,
-            // P007：默认走本机 ComfyUI；P007B 起可切 dashscope/doubao/gemini
-            provider: Some("comfy".into()),
+            // P007：默认走本机 ComfyUI；前端可指定 doubao
+            provider: Some(channel.unwrap_or("comfy").to_string()),
             created_at: now,
             updated_at: now,
         },

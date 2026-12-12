@@ -156,6 +156,8 @@ export function ChatDrawer({
   const [ratio, setRatio] = useState<Ratio>("3:4");
   const [count, setCount] = useState(1);
   const [durationTier, setDurationTier] = useState<DurationTier>("medium");
+  // P007B：生图通道。本机 ComfyUI 零费用；豆包走火山方舟（按张计费）。
+  const [channel, setChannel] = useState<"comfy" | "doubao">("comfy");
   const [text, setText] = useState("");
   const [refs, setRefs] = useState<string[]>([]);
   const [mention, setMention] = useState<{ query: string; start: number } | null>(
@@ -197,6 +199,7 @@ export function ChatDrawer({
           count,
           durationTier,
           wake: true,
+          channel,
         })
         .then((result) => ({ ...result, boardId: targetBoardId, sentText, sentRefs }));
     },
@@ -778,6 +781,28 @@ export function ChatDrawer({
                 onClick={() => setCount(n)}
               >
                 {n} 张
+              </button>
+            ))}
+          </div>
+        )}
+        {mode === "image" && (
+          <div className="mt-2 flex flex-wrap items-center gap-1.5">
+            <span className="text-[11.5px] text-[var(--dim)]">通道</span>
+            {(
+              [
+                { value: "comfy", label: "本机 ComfyUI" },
+                { value: "doubao", label: "豆包" },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.value}
+                type="button"
+                aria-pressed={channel === opt.value}
+                aria-label={`生图通道 ${opt.label}`}
+                className={chipButton(channel === opt.value)}
+                onClick={() => setChannel(opt.value)}
+              >
+                {opt.label}
               </button>
             ))}
           </div>
