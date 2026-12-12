@@ -13,16 +13,36 @@ export interface QuickComposerRef {
   thumbUrl?: string | null;
 }
 
+/** 生图通道（和对话抽屉同一套值）。 */
+export type QuickComposerChannel = "comfy" | "doubao" | "doubao-app";
+
+export const QUICK_CHANNELS: { value: QuickComposerChannel; label: string; hint: string }[] = [
+  { value: "comfy", label: "ComfyUI", hint: "本机 ComfyUI，零费用" },
+  { value: "doubao", label: "豆包 API", hint: "火山方舟，按张计费" },
+  { value: "doubao-app", label: "豆包客户端", hint: "用本机客户端权益/免费额度" },
+];
+
 export interface QuickComposerProps {
   open: boolean;
   /** 弹出时画布上选中的节点，等价于对话里的 @ 引用 */
   refs: QuickComposerRef[];
   busy: boolean;
+  /** 当前通道；在输入条里能直接切 */
+  channel: QuickComposerChannel;
+  onChannelChange: (channel: QuickComposerChannel) => void;
   onCancel: () => void;
   onSubmit: (text: string) => void;
 }
 
-export function QuickComposer({ open, refs, busy, onCancel, onSubmit }: QuickComposerProps) {
+export function QuickComposer({
+  open,
+  refs,
+  busy,
+  channel,
+  onChannelChange,
+  onCancel,
+  onSubmit,
+}: QuickComposerProps) {
   const [text, setText] = useState("");
   const inputRef = useRef<HTMLInputElement | null>(null);
 
@@ -139,6 +159,31 @@ export function QuickComposer({ open, refs, busy, onCancel, onSubmit }: QuickCom
             <path d="M22 2 15 22l-4-9-9-4z" />
           </svg>
         </button>
+      </div>
+
+      {/* 通道：这里直接切，不用开对话抽屉 */}
+      <div className="mt-2 flex flex-wrap items-center gap-1.5">
+        <span className="pl-1 text-[11px] text-[var(--dim)]">通道</span>
+        {QUICK_CHANNELS.map((opt) => (
+          <button
+            key={opt.value}
+            type="button"
+            aria-pressed={channel === opt.value}
+            aria-label={`生图通道 ${opt.label}`}
+            title={opt.hint}
+            className={`rounded-full px-2.5 py-1 text-[11px] transition ${
+              channel === opt.value
+                ? "bg-[var(--accent)] font-medium text-[var(--on-accent)]"
+                : "bg-white/[0.06] text-[var(--dim)] hover:bg-white/[0.12] hover:text-[var(--text)]"
+            }`}
+            onClick={() => onChannelChange(opt.value)}
+          >
+            {opt.label}
+          </button>
+        ))}
+        <span className="ml-auto hidden text-[11px] text-[var(--dim)] sm:inline">
+          {QUICK_CHANNELS.find((c) => c.value === channel)?.hint}
+        </span>
       </div>
     </div>
   );

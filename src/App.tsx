@@ -40,7 +40,7 @@ import {
 import { PRESET_ASSETS } from "./presets";
 import { SettingsPanel } from "./SettingsPanel";
 import { Sidebar } from "./Sidebar";
-import { QuickComposer } from "./QuickComposer";
+import { QuickComposer, type QuickComposerChannel } from "./QuickComposer";
 import { ASSET_DRAG_TYPE } from "./lib/assetDrag";
 import { listen } from "@tauri-apps/api/event";
 import { save } from "@tauri-apps/plugin-dialog";
@@ -1344,6 +1344,9 @@ export function App() {
   // 只存「开没开」，参考图不存快照 —— 跟着当前选中实时变，换选中的卡片时缩略图跟着换。
   const [composerOpen, setComposerOpen] = useState(false);
   const [composerBusy, setComposerBusy] = useState(false);
+  // 输入条里的通道：默认跟设置走，用户在输入条里点过就以手动为准
+  const [quickChannel, setQuickChannel] = useState<QuickComposerChannel>("comfy");
+  const [quickChannelTouched, setQuickChannelTouched] = useState(false);
   // P012a：左侧边栏展开/收起。状态存 settings.json（老配置没有这个键时读到「展开」）。
   const [boardDialog, setBoardDialog] = useState<
     | { mode: "create" }
@@ -1369,6 +1372,15 @@ export function App() {
   });
   const [sidebarOverride, setSidebarOverride] = useState<boolean | null>(null);
   const sidebarCollapsed = sidebarOverride ?? settingsQuery.data?.sidebarCollapsed ?? false;
+
+  // 快捷输入条的默认通道也从设置来（设置里选了豆包客户端就默认走它）
+  useEffect(() => {
+    if (quickChannelTouched) return;
+    const saved = settingsQuery.data?.defaultChannel;
+    if (saved === "comfy" || saved === "doubao" || saved === "doubao-app") {
+      setQuickChannel(saved);
+    }
+  }, [settingsQuery.data, quickChannelTouched]);
 
   // 界面自刷新：MCP server / 后台任务写完数据库 → 后端发 data-changed → 这里 invalidate。
   // 以前要切板或重启才看得见，因为前端不知道"另一个进程写了 SQLite"。
@@ -2617,6 +2629,7 @@ export function App() {
         count: 1,
         durationTier: "medium",
         wake: true,
+        channel: quickChannel,
         anchorNodeId: anchorId,
       });
       await invalidateBoard(boardId);
@@ -4733,6 +4746,11 @@ export function App() {
               .filter((n): n is CanvasNode => n !== undefined)
               .map((n) => ({ id: n.id, title: n.title, thumbUrl: n.thumbUrl ?? null }))}
             busy={composerBusy}
+            channel={quickChannel}
+            onChannelChange={(next) => {
+              setQuickChannel(next);
+              setQuickChannelTouched(true);
+            }}
             onCancel={() => setComposerOpen(false)}
             onSubmit={(text) => void submitComposer(text)}
           />

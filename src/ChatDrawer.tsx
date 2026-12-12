@@ -157,7 +157,22 @@ export function ChatDrawer({
   const [count, setCount] = useState(1);
   const [durationTier, setDurationTier] = useState<DurationTier>("medium");
   // P007B：生图通道。本机 ComfyUI 零费用；豆包走火山方舟（按张计费）。
+  // P014：豆包客户端走本机客户端权益/免费额度。
   const [channel, setChannel] = useState<"comfy" | "doubao" | "doubao-app">("comfy");
+  // 默认通道以「设置」里的为准 —— 早先这里写死 "comfy"，导致设置里选了豆包也不生效。
+  // 用户在抽屉里手动点过之后就以手动选择为准，不再被设置覆盖。
+  const [channelTouched, setChannelTouched] = useState(false);
+  const settingsQuery = useQuery({
+    queryKey: ["settings"],
+    queryFn: () => api.getSettings(),
+  });
+  useEffect(() => {
+    if (channelTouched) return;
+    const saved = settingsQuery.data?.defaultChannel;
+    if (saved === "comfy" || saved === "doubao" || saved === "doubao-app") {
+      setChannel(saved);
+    }
+  }, [settingsQuery.data, channelTouched]);
   const [text, setText] = useState("");
   const [refs, setRefs] = useState<string[]>([]);
   const [mention, setMention] = useState<{ query: string; start: number } | null>(
@@ -802,7 +817,10 @@ export function ChatDrawer({
                 aria-pressed={channel === opt.value}
                 aria-label={`生图通道 ${opt.label}`}
                 className={chipButton(channel === opt.value)}
-                onClick={() => setChannel(opt.value)}
+                onClick={() => {
+                  setChannel(opt.value);
+                  setChannelTouched(true);
+                }}
               >
                 {opt.label}
               </button>
