@@ -129,33 +129,50 @@ pub fn run_image_task(db: &Db, task_id: &str) -> Result<(), String> {
             return Err("任务没有提示词".into());
         }
 
-        let config = comfy::ComfyConfig::from_env();
-        let req = comfy::ComfyRequest {
-            prompt,
-            ratio: task.ratio.clone().unwrap_or_else(|| "1:1".into()),
-            ref_images: refs,
-            seed: (now_ms() % 1_000_000) as i64,
-        };
-        // 通道分派：现在只有 comfy。dashscope 在下一段接，doubao/gemini 在 P007B。
+        let ratio = task.ratio.clone().unwrap_or_else(|| "1:1".into());
+        let seed = (now_ms() % 1_000_000) as i64;
+        // 通道分派：comfy（本机）与 doubao（火山方舟）。
+        // dashscope 待接；gemini 在 P007B 的后续。
         let provider = task.provider.as_deref().unwrap_or("comfy");
-        let images = match provider {
-            "comfy" => comfy::generate(&config, &req)?,
+        let images: Vec<(Vec<u8>, String)> = match provider {
+            "comfy" => {
+                let config = comfy::ComfyConfig::from_env();
+                let req = comfy::ComfyRequest {
+                    prompt: prompt.clone(),
+                    ratio: ratio.clone(),
+                    ref_images: refs.clone(),
+                    seed,
+                };
+                comfy::generate(&config, &req)?
+                    .into_iter()
+                    .map(|img| (img.bytes, img.mime))
+                    .collect()
+            }
+            "doubao" => {
+                let config = crate::doubao::DoubaoConfig::from_env();
+                let req = crate::doubao::DoubaoRequest {
+                    prompt: prompt.clone(),
+                    ratio: ratio.clone(),
+                    ref_images: refs.clone(),
+                };
+                crate::doubao::generate(&db.data_dir, &config, &req)?
+                    .into_iter()
+                    .map(|img| (img.bytes, img.mime))
+                    .collect()
+            }
             other => {
                 return Err(format!(
-                    "生图通道 {other} 还没接上（当前只有 comfy / 本机 ComfyUI）"
+                    "生图通道 {other} 还没接上（现在支持 comfy / doubao）"
                 ))
             }
         };
-        Ok(images
-            .into_iter()
-            .map(|img| (img.bytes, img.mime))
-            .collect())
+        Ok(images)
     })();
 
     match result {
         Ok(images) => {
             if images.is_empty() {
-                let _ = set_task_status(db, task_id, "failed", Some("ComfyUI 没有返回图片"), None);
+                let _ = set_task_status(db, task_id, "failed", Some("生图通道没有返回图片"), None);
                 return Ok(());
             }
             let mut created = Vec::new();

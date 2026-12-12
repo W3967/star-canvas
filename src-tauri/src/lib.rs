@@ -9,6 +9,7 @@ pub mod backup;
 pub mod chat;
 pub mod comfy;
 pub mod db;
+pub mod doubao;
 pub mod gc;
 pub mod media;
 pub mod preset;
@@ -200,6 +201,17 @@ fn export_backup(state: State<AppState>, dest: String) -> Result<backup::BackupI
 #[tauri::command]
 fn import_backup(state: State<AppState>, src: String) -> Result<backup::BackupInfo, String> {
     backup::import(&state.db, &PathBuf::from(src), now_ms())
+}
+
+/// P007B：写入豆包（火山方舟）密钥。只在 Rust 侧加密落盘，不回传前端。
+#[tauri::command]
+fn set_ark_key(state: State<AppState>, key: String) -> Result<(), String> {
+    secrets::seal_ark(&state.db.data_dir, &key)
+}
+
+#[tauri::command]
+fn ark_key_configured(state: State<AppState>) -> Result<bool, String> {
+    Ok(secrets::ark_configured(&state.db.data_dir))
 }
 
 /// 调试/验收用：当前 schema 版本与各表行数。
@@ -963,6 +975,8 @@ pub fn run() {
             let database = Db::open(&data_dir)?;
             // 环境变量里的 DeepSeek 密钥封存后从进程环境去掉，不进日志、不进前端。
             secrets::seal_from_env(&data_dir);
+            // P007B：豆包（火山方舟）密钥同样处理
+            secrets::seal_ark_from_env(&data_dir);
             // 启动时清掉回收站里超过 7 天的媒体（P004）
             let pruned = gc::startup_prune(&data_dir);
             if pruned > 0 {
@@ -1034,6 +1048,8 @@ pub fn run() {
             export_backup,
             import_backup,
             data_stats,
+            set_ark_key,
+            ark_key_configured,
             // P003：前端 api.* 语义命令
             ensure_default_board,
             get_conversation,
