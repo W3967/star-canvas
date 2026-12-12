@@ -2028,11 +2028,39 @@ export function App() {
   const setNodeStatus = useCallback(
     (node: CanvasNode, status: NodeStatus) => {
       if (node.status === status) return;
+      // P008 定稿纪律：一致性清单 8 项必须全部「通过」才允许标定稿。
+      // 「不适用」也算没通过——锁定项要么确认符合，要么明确不适用于这张图。
+      if (status === "final") {
+        const total = CHECKLIST_ITEMS.length;
+        const passed = CHECKLIST_ITEMS.filter(
+          (item) => node.checklist?.[item] === "pass",
+        ).length;
+        if (passed < total) {
+          const failed = CHECKLIST_ITEMS.filter(
+            (item) => node.checklist?.[item] === "fail",
+          ).length;
+          const detail =
+            failed > 0
+              ? `有 ${failed} 项不通过，先改图`
+              : `还有 ${total - passed} 项没核`;
+          showNotice(`不能标定稿：清单 ${passed}/${total}，${detail}`, "error");
+          setChecklistOpen(true);
+          return;
+        }
+      }
       pushHistory();
       patchNodeOptimistic(node.id, { status });
       updateNodeMutation.mutate({ id: node.id, status });
+      if (status === "final") {
+        showNotice(`已定稿「${node.title}」：8 项锁定全过`);
+      }
     },
-    [pushHistory, patchNodeOptimistic, updateNodeMutation],
+    [
+      pushHistory,
+      patchNodeOptimistic,
+      updateNodeMutation,
+      showNotice,
+    ],
   );
 
   const setNodeLocked = useCallback(
