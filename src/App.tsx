@@ -1322,6 +1322,15 @@ export function App() {
     // the canvas by itself when Muse writes it back.
     refetchInterval: liveTaskCount > 0 ? 4000 : false,
   });
+  // P007：任务从「有进行中」变成「0 个进行中」时，结果图已经落库了。
+  // 轮询恰好可能停在 generating 那一刻，这里主动补刷一次，否则要手动刷新才看得见。
+  const prevLiveTaskCount = useRef(0);
+  useEffect(() => {
+    if (prevLiveTaskCount.current > 0 && liveTaskCount === 0) {
+      void queryClient.invalidateQueries({ queryKey: ["board"] });
+    }
+    prevLiveTaskCount.current = liveTaskCount;
+  }, [liveTaskCount, queryClient]);
   const mutating = useIsMutating() > 0;
 
   const containerRef = useRef<HTMLDivElement | null>(null);
