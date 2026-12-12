@@ -92,6 +92,78 @@ pub fn seal_from_env(data_dir: &Path) {
     }
 }
 
+// --- P007B：豆包（火山方舟）密钥，独立的槽位 ---------------------------------
+
+fn ark_payload_path(data_dir: &Path) -> PathBuf {
+    secrets_dir(data_dir).join("ark.bin")
+}
+
+pub fn ark_configured(data_dir: &Path) -> bool {
+    ark_payload_path(data_dir).is_file()
+}
+
+pub fn seal_ark(data_dir: &Path, key: &str) -> Result<(), String> {
+    let key = key.trim();
+    if key.is_empty() {
+        return Err("密钥是空的".into());
+    }
+    fs::create_dir_all(secrets_dir(data_dir)).map_err(|e| format!("建密钥目录失败: {e}"))?;
+    let wrap = load_or_create_wrap(data_dir)?;
+    let mut nonce = [0u8; 12];
+    getrandom::getrandom(&mut nonce).map_err(|e| format!("生成随机数失败: {e}"))?;
+    let cipher = ChaCha20Poly1305::new(Key::from_slice(&wrap));
+    let ciphertext = cipher
+        .encrypt(Nonce::from_slice(&nonce), key.as_bytes())
+        .map_err(|_| "加密密钥失败".to_string())?;
+    let mut blob = Vec::with_capacity(PAYLOAD_MAGIC.len() + nonce.len() + ciphertext.len());
+    blob.extend_from_slice(PAYLOAD_MAGIC);
+    blob.extend_from_slice(&nonce);
+    blob.extend_from_slice(&ciphertext);
+    let path = ark_payload_path(data_dir);
+    let tmp = path.with_extension("bin.importing");
+    fs::write(&tmp, &blob).map_err(|e| format!("写密钥失败: {e}"))?;
+    if path.exists() {
+        fs::remove_file(&path).map_err(|e| format!("替换密钥失败: {e}"))?;
+    }
+    fs::rename(&tmp, &path).map_err(|e| format!("替换密钥失败: {e}"))?;
+    Ok(())
+}
+
+pub fn open_ark(data_dir: &Path) -> Result<Option<String>, String> {
+    let path = ark_payload_path(data_dir);
+    if !path.is_file() {
+        return Ok(None);
+    }
+    let blob = fs::read(&path).map_err(|e| format!("读密钥失败: {e}"))?;
+    if blob.len() < PAYLOAD_MAGIC.len() + 12 || !blob.starts_with(PAYLOAD_MAGIC) {
+        return Err("密钥文件损坏".into());
+    }
+    let rest = &blob[PAYLOAD_MAGIC.len()..];
+    let (nonce, ciphertext) = rest.split_at(12);
+    let wrap = load_or_create_wrap(data_dir)?;
+    let cipher = ChaCha20Poly1305::new(Key::from_slice(&wrap));
+    let plain = cipher
+        .decrypt(Nonce::from_slice(nonce), ciphertext)
+        .map_err(|_| "密钥解不开".to_string())?;
+    let text = String::from_utf8(plain).map_err(|_| "密钥解不开".to_string())?;
+    Ok(Some(text))
+}
+
+/// 启动时读 `STAR_CANVAS_ARK_KEY`，封存后从进程环境去掉。
+pub fn seal_ark_from_env(data_dir: &Path) {
+    let Ok(raw) = std::env::var("STAR_CANVAS_ARK_KEY") else {
+        return;
+    };
+    std::env::remove_var("STAR_CANVAS_ARK_KEY");
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return;
+    }
+    if let Err(err) = seal_ark(data_dir, raw) {
+        eprintln!("封存豆包密钥失败: {err}");
+    }
+}
+
 fn load_or_create_wrap(data_dir: &Path) -> Result<[u8; 32], String> {
     let path = wrap_path(data_dir);
     if path.is_file() {

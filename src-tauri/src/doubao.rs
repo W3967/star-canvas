@@ -1,0 +1,183 @@
+// P007B：豆包（火山方舟 Ark）生图通道。
+//
+// ⚠️ 重要：这段代码**没有用真实 Key 实测过**。火山方舟的文档站点正文是 JS 渲染，
+// 抓不到接口细节，所以按 Ark 的 OpenAI 兼容通用格式实现：
+//   POST {base}/images/generations
+//   Authorization: Bearer <ARK_API_KEY>
+//   { model, prompt, size, response_format: "b64_json" | "url", image? }
+//
+// 拿到真实 Key 后要核对三处：
+//   1. 模型 ID（不同账号开通的型号不一样，用 STAR_CANVAS_ARK_MODEL 覆盖）
+//   2. 参考图参数名（`image`）是否接受 base64 data URI
+//   3. 响应结构（`data[].b64_json` 还是 `data[].url`）
+// 任何一处不符，改本文件的 `build_request` / `parse_response` 即可，其余不动。
+use crate::secrets;
+use base64::Engine as _;
+use serde_json::{json, Value};
+use std::time::Duration;
+
+pub struct DoubaoConfig {
+    pub base_url: String,
+    pub model: String,
+    pub timeout: Duration,
+}
+
+impl DoubaoConfig {
+    pub fn from_env() -> Self {
+        Self {
+            base_url: std::env::var("STAR_CANVAS_ARK_BASE")
+                .unwrap_or_else(|_| "https://ark.cn-beijing.volces.com/api/v3".into())
+                .trim_end_matches('/')
+                .to_string(),
+            // 账号开通的模型 ID 可能不同，用环境变量覆盖
+            model: std::env::var("STAR_CANVAS_ARK_MODEL")
+                .unwrap_or_else(|_| "doubao-seedream-4-0-250828".into()),
+            timeout: Duration::from_secs(180),
+        }
+    }
+}
+
+pub struct DoubaoRequest {
+    pub prompt: String,
+    pub ratio: String,
+    /// 参考图原始字节（模型支持 image 参数时用第一张，转 data URI）
+    pub ref_images: Vec<(String, Vec<u8>)>,
+}
+
+pub struct DoubaoImage {
+    pub bytes: Vec<u8>,
+    pub mime: String,
+}
+
+/// 比例 → Ark 的 size 字符串。
+pub fn size_for_ratio(ratio: &str) -> String {
+    match ratio {
+        "3:4" => "896x1152",
+        "4:3" => "1152x896",
+        "9:16" => "768x1360",
+        "16:9" => "1360x768",
+        "21:9" => "1536x656",
+        _ => "1024x1024",
+    }
+    .to_string()
+}
+
+/// 生成一张图。
+pub fn generate(data_dir: &std::path::Path, config: &DoubaoConfig, req: &DoubaoRequest) -> Result<Vec<DoubaoImage>, String> {
+    let key = secrets::open_ark(data_dir)?
+        .ok_or_else(|| "还没有配置豆包（火山方舟）密钥".to_string())?;
+
+    let mut body = json!({
+        "model": config.model,
+        "prompt": req.prompt,
+        "size": size_for_ratio(&req.ratio),
+        // 先要 base64，省一次下载；服务端不支持时再退 url
+        "response_format": "b64_json",
+        "watermark": false,
+    });
+
+    // 参考图：Seedream 4.0+ 的 image 参数接受 URL 或 base64 data URI。
+    // 这里传 data URI（本地图没有公网地址）。
+    if let Some((_, bytes)) = req.ref_images.first() {
+        let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
+        body["image"] = json!(format!("data:image/png;base64,{b64}"));
+    }
+
+    let url = format!("{}/images/generations", config.base_url);
+    let agent = ureq::AgentBuilder::new().timeout(config.timeout).build();
+    let response = agent
+        .post(&url)
+        .set("Authorization", &format!("Bearer {key}"))
+        .set("Content-Type", "application/json")
+        .send_string(&body.to_string());
+
+    let response = match response {
+        Ok(r) => r,
+        Err(ureq::Error::Status(code, resp)) => {
+            let snippet = resp.into_string().unwrap_or_default();
+            return Err(describe_error(code, &snippet));
+        }
+        Err(ureq::Error::Transport(err)) => {
+            let text = err.to_string();
+            if text.to_ascii_lowercase().contains("timed") || text.contains("timeout") {
+                return Err("豆包生图超时".into());
+            }
+            return Err(format!("豆包请求失败: {}", clip(&text, 200)));
+        }
+    };
+
+    let text = response
+        .into_string()
+        .map_err(|e| format!("读豆包响应失败: {e}"))?;
+    let parsed: Value =
+        serde_json::from_str(&text).map_err(|_| format!("豆包响应不是 JSON: {}", clip(&text, 200)))?;
+
+    // 有些错误是 HTTP 200 但带 error 字段
+    if let Some(err) = parsed.get("error") {
+        let msg = err
+            .get("message")
+            .and_then(|v| v.as_str())
+            .unwrap_or("未知错误");
+        return Err(format!("豆包返回错误: {msg}"));
+    }
+
+    let mut out = Vec::new();
+    if let Some(items) = parsed.get("data").and_then(|v| v.as_array()) {
+        for item in items {
+            if let Some(b64) = item.get("b64_json").and_then(|v| v.as_str()) {
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(b64)
+                    .map_err(|e| format!("豆包图片 base64 解码失败: {e}"))?;
+                out.push(DoubaoImage {
+                    bytes,
+                    mime: "image/png".into(),
+                });
+            } else if let Some(raw_url) = item.get("url").and_then(|v| v.as_str()) {
+                // 服务端只给了 URL：再下载一次
+                let bytes = download(&agent, raw_url)?;
+                out.push(DoubaoImage {
+                    bytes,
+                    mime: "image/png".into(),
+                });
+            }
+        }
+    }
+
+    if out.is_empty() {
+        return Err(format!("豆包没有返回图片: {}", clip(&text, 240)));
+    }
+    Ok(out)
+}
+
+fn download(agent: &ureq::Agent, url: &str) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let response = agent.get(url).call().map_err(|e| format!("下载豆包结果失败: {e}"))?;
+    let mut bytes = Vec::new();
+    response
+        .into_reader()
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("读豆包结果失败: {e}"))?;
+    if bytes.is_empty() {
+        return Err("豆包结果图是空的".into());
+    }
+    Ok(bytes)
+}
+
+/// 把常见 HTTP 错误翻成能看懂的话（原文仍然保留）。
+fn describe_error(code: u16, body: &str) -> String {
+    let hint = match code {
+        401 => "（API Key 无效或没配置）",
+        403 => "（没有该模型的权限，或未开通）",
+        429 => "（限流或余额不足）",
+        400 => "（请求参数不被接受，可能模型 ID 或参考图格式不对）",
+        _ => "",
+    };
+    format!("豆包返回 {code}{hint}: {}", clip(body, 300))
+}
+
+fn clip(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        return text.to_string();
+    }
+    text.chars().take(max_chars).collect()
+}
