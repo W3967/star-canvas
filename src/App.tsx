@@ -31,6 +31,7 @@ import { FIELDS } from "./lib/fields";
 import { api, type ApiResponse, type BoardMeta, type Snapshot } from "./api";
 import { PRESET_ASSETS } from "./presets";
 import { SettingsPanel } from "./SettingsPanel";
+import { save } from "@tauri-apps/plugin-dialog";
 import {
   ChatDrawer,
   TASK_STATUS_META,
@@ -2160,30 +2161,32 @@ export function App() {
 
   const downloadOriginal = useCallback(
     async (node: CanvasNode) => {
-      const url = nodeOriginalUrl(node);
-      if (!url) {
+      // P009c：WebView2 里 <a download> 不会弹保存框，改用系统对话框 + Rust 拷贝。
+      const blobKey = node.imageBlobKey ?? node.posterBlobKey;
+      if (!blobKey) {
         showNotice("这张图的原图还没准备好", "error");
         return;
       }
       try {
-        const response = await fetch(url);
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        const blob = await response.blob();
-        const objectUrl = URL.createObjectURL(blob);
-        const anchor = document.createElement("a");
-        anchor.href = objectUrl;
-        anchor.download = nodeDownloadName(node);
-        document.body.appendChild(anchor);
-        anchor.click();
-        anchor.remove();
-        window.setTimeout(() => URL.revokeObjectURL(objectUrl), 4000);
-        showNotice(`原图已下载:${nodeDownloadName(node)}`);
-      } catch {
-        window.open(url, "_blank");
-        showNotice("已在新窗口打开原图,长按或右键保存");
+        const dest = await save({
+          defaultPath: nodeDownloadName(node),
+          title: node.kind === "video" ? "保存原视频" : "保存原图",
+        });
+        if (!dest) return; // 用户取消
+        await api.saveOriginalTo({
+          boardId: activeBoardId as string,
+          nodeId: node.id,
+          dest,
+        });
+        showNotice(`原图已保存:${dest}`);
+      } catch (err) {
+        showNotice(
+          `保存失败:${err instanceof Error ? err.message : String(err)}`,
+          "error",
+        );
       }
     },
-    [showNotice],
+    [showNotice, activeBoardId],
   );
 
   const downloadMany = useCallback(

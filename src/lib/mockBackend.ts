@@ -849,6 +849,9 @@ export function createMockApi(): StarCanvasApi {
     async arkKeyConfigured() {
       return false;
     },
+    async saveOriginalTo() {
+      return { ok: true as const };
+    },
   };
 }
 

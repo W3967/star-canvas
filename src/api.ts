@@ -360,6 +360,8 @@ export interface StarCanvasApi {
   deepseekKeyConfigured(): Promise<boolean>;
   setArkKey(key: string): Promise<{ ok: true }>;
   arkKeyConfigured(): Promise<boolean>;
+  /** P009c：把节点原图复制到指定路径（保存框由前端先弹）。 */
+  saveOriginalTo(args: { boardId: string; nodeId: string; dest: string }): Promise<{ ok: true }>;
 }
 
 /**
@@ -732,6 +734,12 @@ function createTauriApi(): StarCanvasApi {
 
     async arkKeyConfigured() {
       return invoke<boolean>("ark_key_configured", {});
+    },
+
+    /** P009c：把节点原图复制到指定路径（保存框由前端先弹）。 */
+    async saveOriginalTo(args: { boardId: string; nodeId: string; dest: string }) {
+      await invoke("save_original_to", args);
+      return { ok: true as const };
     },
   };
 }
