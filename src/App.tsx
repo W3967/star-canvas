@@ -40,6 +40,7 @@ import {
 import { PRESET_ASSETS } from "./presets";
 import { SettingsPanel } from "./SettingsPanel";
 import { Sidebar } from "./Sidebar";
+import { QuickComposer } from "./QuickComposer";
 import { ASSET_DRAG_TYPE } from "./lib/assetDrag";
 import { save } from "@tauri-apps/plugin-dialog";
 import {
@@ -1289,6 +1290,8 @@ export function App() {
       : "select",
   );
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const selectedIdsRef = useRef<string[]>([]);
+  selectedIdsRef.current = selectedIds;
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
   const [overrides, setOverrides] = useState<Map<string, Geom>>(new Map());
   const [groupOverrides, setGroupOverrides] = useState<Map<string, Rect>>(new Map());
@@ -1336,6 +1339,9 @@ export function App() {
   // P012c：卡片加号 → 「引用该节点生成」浮层（位置是画布容器内的屏幕坐标）
   const [quickGen, setQuickGen] = useState<{ nodeId: string; sx: number; sy: number } | null>(null);
   const [quickGenBusy, setQuickGenBusy] = useState(false);
+  // P012d：按住空格松手弹出的快捷输入（空格+拖动仍然是平移）
+  const [composer, setComposer] = useState<{ refIds: string[] } | null>(null);
+  const [composerBusy, setComposerBusy] = useState(false);
   // P012a：左侧边栏展开/收起。状态存 settings.json（老配置没有这个键时读到「展开」）。
   const [boardDialog, setBoardDialog] = useState<
     | { mode: "create" }
@@ -2538,6 +2544,44 @@ export function App() {
     }
   };
 
+  // P012d：快捷输入条提交。走和对话抽屉同一条链路（api.sendMessage），
+  // 所以对话记录、任务状态、结果落位全都复用，不另起一套。
+  const submitComposer = async (text: string) => {
+    const boardId = boardIdRef.current;
+    const refIds = composer?.refIds ?? [];
+    const body = text.trim();
+    if (!boardId || !body) return;
+    // 恰好选中一张卡片 → 新卡片长在它右边（和卡片加号一致）；
+    // 选了好几张或没选 → 按对话式落位，不猜。
+    const anchorId = refIds.length === 1 ? refIds[0] : undefined;
+    setComposer(null);
+    setComposerBusy(true);
+    try {
+      pushHistory();
+      await api.sendMessage({
+        boardId,
+        body,
+        refNodeIds: refIds,
+        mode: "image",
+        ratio: "1:1",
+        count: 1,
+        durationTier: "medium",
+        wake: true,
+        anchorNodeId: anchorId,
+      });
+      await invalidateBoard(boardId);
+      await invalidateConversation(boardId);
+      showNotice(anchorId ? "已发起生成，新卡片长在选中卡片右边" : "已发起生成");
+    } catch (error) {
+      showNotice(
+        `没发起生成:${error instanceof Error ? error.message : String(error)}`,
+        "error",
+      );
+    } finally {
+      setComposerBusy(false);
+    }
+  };
+
   // Internal clipboard for Ctrl/Cmd+C/V node copy-paste.
   const clipboardRef = useRef<string[]>([]);
   const pasteCountRef = useRef(0);
@@ -2580,6 +2624,10 @@ export function App() {
 
   // --- keyboard ------------------------------------------------------------------
   const spaceHeldRef = useRef(false);
+  // P012d：按下空格的那一刻记一笔，鼠标移动超过 3px 就判定为平移（老手感），
+  // 松开空格时还没动过才算「想打字」。
+  const spacePressRef = useRef<{ moved: boolean; x: number; y: number } | null>(null);
+  const lastPointerRef = useRef({ x: 0, y: 0 });
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null;
@@ -2588,10 +2636,13 @@ export function App() {
       const mod = event.ctrlKey || event.metaKey;
 
       if (event.key === "Escape") {
-        if (chatOpen && !contextMenu && !addMenu) setChatOpen(false);
+        // P012d：快捷输入条开着时，Esc 先关它
+        if (composer) setComposer(null);
+        else if (chatOpen && !contextMenu && !addMenu) setChatOpen(false);
         else if (contextMenu) setContextMenu(null);
         else if (addMenu) setAddMenu(null);
         else if (plusMenuOpen) setPlusMenuOpen(false);
+        else if (quickGen) setQuickGen(null);
         else if (searchOpen) setSearchOpen(false);
         else if (galleryStackId) setGalleryStackId(null);
         else if (lightbox) setLightbox(null);
@@ -2636,6 +2687,12 @@ export function App() {
 
       if (event.key === " " && !event.repeat) {
         spaceHeldRef.current = true;
+        // P012d：记下按下的位置，松手时据此判断「平移」还是「想打字」
+        spacePressRef.current = {
+          moved: false,
+          x: lastPointerRef.current.x,
+          y: lastPointerRef.current.y,
+        };
         return;
       }
       if ((event.key === "Delete" || event.key === "Backspace") && (selectedIds.length > 0 || selectedEdgeId)) {
@@ -2675,7 +2732,41 @@ export function App() {
       }
     };
     const onKeyUp = (event: KeyboardEvent) => {
-      if (event.key === " ") spaceHeldRef.current = false;
+      if (event.key !== " ") return;
+      spaceHeldRef.current = false;
+      const press = spacePressRef.current;
+      spacePressRef.current = null;
+      // P012d：松手时没拖动过，才算「按住空格想输入」，弹快捷输入条。
+      // 拖过了说明是在平移画布（老手感），什么都不做。
+      if (!press || press.moved) return;
+      const target = event.target as HTMLElement | null;
+      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) return;
+      // 有浮层开着就别弹（对话抽屉、设置、新建/改名对话框、已经在输入的输入条）
+      if (
+        editor ||
+        lightbox ||
+        helpOpen ||
+        groupDialog ||
+        galleryStackId ||
+        chatOpen ||
+        settingsOpen ||
+        boardDialog ||
+        composer
+      ) {
+        return;
+      }
+      const active = document.activeElement as HTMLElement | null;
+      if (
+        active &&
+        active !== document.body &&
+        (active.tagName === "INPUT" ||
+          active.tagName === "TEXTAREA" ||
+          active.isContentEditable)
+      ) {
+        return;
+      }
+      setComposer({ refIds: [...selectedIdsRef.current] });
+      setHintVisible(false);
     };
     window.addEventListener("keydown", onKeyDown);
     window.addEventListener("keyup", onKeyUp);
@@ -2685,9 +2776,13 @@ export function App() {
     };
   }, [
     chatOpen,
+    settingsOpen,
+    boardDialog,
     contextMenu,
     addMenu,
     plusMenuOpen,
+    quickGen,
+    composer,
     searchOpen,
     galleryStackId,
     lightbox,
@@ -3019,6 +3114,16 @@ export function App() {
 
   const onPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
     const pos = eventPos(event);
+    lastPointerRef.current = pos;
+    // P012d：按住空格期间动过 3px 以上 = 在平移，不再是「想打字」
+    const spacePress = spacePressRef.current;
+    if (
+      spacePress &&
+      !spacePress.moved &&
+      Math.hypot(pos.x - spacePress.x, pos.y - spacePress.y) > 3
+    ) {
+      spacePress.moved = true;
+    }
     if (pointersRef.current.has(event.pointerId)) {
       pointersRef.current.set(event.pointerId, pos);
     }
@@ -4568,6 +4673,18 @@ export function App() {
               </p>
             </div>
           )}
+
+          {/* P012d：按住空格松手弹出的快捷输入条 */}
+          <QuickComposer
+            open={composer !== null}
+            refs={(composer?.refIds ?? [])
+              .map((id) => nodeById.get(id))
+              .filter((n): n is CanvasNode => n !== undefined)
+              .map((n) => ({ id: n.id, title: n.title, thumbUrl: n.thumbUrl ?? null }))}
+            busy={composerBusy}
+            onCancel={() => setComposer(null)}
+            onSubmit={(text) => void submitComposer(text)}
+          />
 
           {hintVisible && boardReady && !boardEmpty && selectedIds.length === 0 && (
             <div className="pointer-events-none absolute bottom-[68px] left-1/2 z-20 w-max max-w-[88%] -translate-x-1/2 rounded-2xl border border-[var(--border)] bg-[rgba(10,18,38,0.85)] px-4 py-2 text-center text-xs leading-relaxed text-[var(--dim)] backdrop-blur sm:bottom-3 sm:rounded-full">
