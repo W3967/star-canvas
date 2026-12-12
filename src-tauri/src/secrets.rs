@@ -134,9 +134,8 @@ fn decode_wrap(blob: &[u8]) -> Result<[u8; 32], String> {
 
 #[cfg(windows)]
 fn protect_wrap(raw: &[u8]) -> Result<Vec<u8>, String> {
-    use windows_sys::Win32::Foundation::HLOCAL;
+    use windows_sys::Win32::Foundation::{LocalFree, HLOCAL};
     use windows_sys::Win32::Security::Cryptography::{CryptProtectData, CRYPT_INTEGER_BLOB};
-    use windows_sys::Win32::System::Memory::LocalFree;
 
     let mut input = CRYPT_INTEGER_BLOB {
         cbData: raw.len() as u32,
@@ -169,9 +168,8 @@ fn protect_wrap(raw: &[u8]) -> Result<Vec<u8>, String> {
 
 #[cfg(windows)]
 fn unprotect_wrap(blob: &[u8]) -> Result<Vec<u8>, String> {
-    use windows_sys::Win32::Foundation::HLOCAL;
+    use windows_sys::Win32::Foundation::{LocalFree, HLOCAL};
     use windows_sys::Win32::Security::Cryptography::{CryptUnprotectData, CRYPT_INTEGER_BLOB};
-    use windows_sys::Win32::System::Memory::LocalFree;
 
     let mut input = CRYPT_INTEGER_BLOB {
         cbData: blob.len() as u32,
