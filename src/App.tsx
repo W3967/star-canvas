@@ -1347,6 +1347,8 @@ export function App() {
   // 输入条里的通道：默认跟设置走，用户在输入条里点过就以手动为准
   const [quickChannel, setQuickChannel] = useState<QuickComposerChannel>("comfy");
   const [quickChannelTouched, setQuickChannelTouched] = useState(false);
+  // P015-②：输入条里的风格标签（提交时作为后缀并进提示词）
+  const [quickStyle, setQuickStyle] = useState("none");
   // P012a：左侧边栏展开/收起。状态存 settings.json（老配置没有这个键时读到「展开」）。
   const [boardDialog, setBoardDialog] = useState<
     | { mode: "create" }
@@ -4751,6 +4753,8 @@ export function App() {
               setQuickChannel(next);
               setQuickChannelTouched(true);
             }}
+            style={quickStyle}
+            onStyleChange={setQuickStyle}
             onCancel={() => setComposerOpen(false)}
             onSubmit={(text) => void submitComposer(text)}
           />

@@ -12,6 +12,7 @@ import {
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { FIELDS } from "./lib/fields";
 import { api, type ApiResponse } from "./api";
+import { STYLE_PRESETS, applyStyle } from "./lib/styles";
 import { shouldClearComposer } from "./keepDraft";
 import { PRESET_ASSETS } from "./presets";
 
@@ -183,6 +184,10 @@ export function ChatDrawer({
   }, [settingsQuery.data, channelTouched]);
   const [text, setText] = useState("");
   const [refs, setRefs] = useState<string[]>([]);
+  // P015-②：风格标签（提交时作为后缀并进提示词）
+  const [style, setStyle] = useState("none");
+  const styleRef = useRef(style);
+  styleRef.current = style;
   const [mention, setMention] = useState<{ query: string; start: number } | null>(
     null,
   );
@@ -212,10 +217,12 @@ export function ChatDrawer({
       if (!targetBoardId) throw new Error("还没有打开画布");
       const sentText = textRef.current;
       const sentRefs = refsRef.current.slice();
+      // P015-②：风格标签作为后缀并进提示词
+      const sentBody = applyStyle(sentText.trim(), styleRef.current);
       return api
         .sendMessage({
           boardId: targetBoardId,
-          body: sentText.trim(),
+          body: sentBody,
           refNodeIds: sentRefs,
           mode,
           ratio,
@@ -885,6 +892,26 @@ export function ChatDrawer({
                 onClick={() => setDurationTier(d.value)}
               >
                 {d.label}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {/* 风格标签：点一下把风格词并进提示词（P015-②） */}
+        {mode === "image" && (
+          <div className="mt-2 flex flex-wrap items-center gap-1.5">
+            <span className="text-[11.5px] text-[var(--dim)]">风格</span>
+            {STYLE_PRESETS.map((s) => (
+              <button
+                key={s.id}
+                type="button"
+                aria-pressed={style === s.id}
+                aria-label={`风格 ${s.label}`}
+                title={s.suffix || "不追加风格词"}
+                className={chipButton(style === s.id)}
+                onClick={() => setStyle(s.id)}
+              >
+                {s.label}
               </button>
             ))}
           </div>

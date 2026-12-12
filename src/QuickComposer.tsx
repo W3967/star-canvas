@@ -6,6 +6,7 @@
 // 发送走和对话抽屉同一条链路（api.sendMessage），所以生成任务、对话记录、
 // 状态轮询全都复用，不另起一套。
 import { useEffect, useRef, useState } from "react";
+import { STYLE_PRESETS, applyStyle } from "./lib/styles";
 
 export interface QuickComposerRef {
   id: string;
@@ -30,6 +31,9 @@ export interface QuickComposerProps {
   /** 当前通道；在输入条里能直接切 */
   channel: QuickComposerChannel;
   onChannelChange: (channel: QuickComposerChannel) => void;
+  /** 当前风格预设 id（P015-②） */
+  style: string;
+  onStyleChange: (style: string) => void;
   onCancel: () => void;
   onSubmit: (text: string) => void;
 }
@@ -40,6 +44,8 @@ export function QuickComposer({
   busy,
   channel,
   onChannelChange,
+  style,
+  onStyleChange,
   onCancel,
   onSubmit,
 }: QuickComposerProps) {
@@ -59,7 +65,8 @@ export function QuickComposer({
   const submit = () => {
     const body = text.trim();
     if (!body || busy) return;
-    onSubmit(body);
+    // P015-②：风格标签作为后缀并进提示词（点“不指定”就是原样）
+    onSubmit(applyStyle(body, style));
   };
 
   return (
@@ -184,6 +191,28 @@ export function QuickComposer({
         <span className="ml-auto hidden text-[11px] text-[var(--dim)] sm:inline">
           {QUICK_CHANNELS.find((c) => c.value === channel)?.hint}
         </span>
+      </div>
+
+      {/* 风格：点一下把风格词并进提示词（对照 TapNow 的分类标签） */}
+      <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+        <span className="pl-1 text-[11px] text-[var(--dim)]">风格</span>
+        {STYLE_PRESETS.map((s) => (
+          <button
+            key={s.id}
+            type="button"
+            aria-pressed={style === s.id}
+            aria-label={`风格 ${s.label}`}
+            title={s.suffix || "不追加风格词"}
+            className={`rounded-full px-2 py-0.5 text-[10.5px] transition ${
+              style === s.id
+                ? "bg-[var(--accent)] font-medium text-[var(--on-accent)]"
+                : "bg-white/[0.06] text-[var(--dim)] hover:bg-white/[0.12] hover:text-[var(--text)]"
+            }`}
+            onClick={() => onStyleChange(s.id)}
+          >
+            {s.label}
+          </button>
+        ))}
       </div>
     </div>
   );
