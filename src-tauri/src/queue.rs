@@ -211,10 +211,11 @@ pub fn run_image_task(
             }
             // P014：驱动本机的豆包电脑版（走客户端权益/免费额度，不走 API 计费）
             "doubao-app" => {
-                let config = crate::doubao_app::DoubaoAppConfig::from_env();
+                let config = crate::doubao_app::DoubaoAppConfig::from_env(&db.data_dir);
                 let req = crate::doubao_app::DoubaoAppRequest {
                     prompt: prompt.clone(),
                     ref_images: refs.clone(),
+                    count: task.count,
                 };
                 crate::doubao_app::generate(&config, &req)?
                     .into_iter()

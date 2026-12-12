@@ -1083,8 +1083,8 @@ fn add_asset_to_board(
 
 /// 客户端通道的当前状态（前端用来提示"豆包没开/没开调试口"）。
 #[tauri::command]
-fn doubao_app_status() -> serde_json::Value {
-    doubao_app::probe(&doubao_app::DoubaoAppConfig::from_env())
+fn doubao_app_status(state: State<AppState>) -> serde_json::Value {
+    doubao_app::probe(&doubao_app::DoubaoAppConfig::from_env(&state.db.data_dir))
 }
 
 /// 生成 N 个测试节点，专门用于 P003 的 500 节点性能验收。

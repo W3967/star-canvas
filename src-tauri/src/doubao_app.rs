@@ -3,23 +3,28 @@
 // 为什么要这条通道：帝君的会员权益与免费额度在**客户端**上，API 那条（doubao.rs）
 // 是按量计费。所以让应用直接驱动客户端出图，等于白嫖已有权益。
 //
-// 做法（2026-12-12 实测跑通的那套）：
+// 做法（实测跑通的那套）：
 //   1. 客户端必须带 --remote-debugging-port=<port> 启动（实测它不拦这个参数）
 //   2. 连它的 DevTools 协议，找到 doubao-chat/chat 那个页面
 //   3. 往 ProseMirror 富文本输入框里写提示词（Input.insertText，走真实输入事件）
 //   4. 参考图用 Input.dispatchDragEvent 拖进输入框（大图要先压缩，实测 2.3MB 拖不进去）
-//   5. 点 [aria-label="发送"]
-//   6. 轮询 DOM，等出现新的 rc_gen_image 图片；拿到 CDN URL
+//   5. 点发送按钮
+//   6. 轮询 DOM，等出现新的生成图；拿到 CDN URL
 //   7. 直接用 ureq 下载 URL（带签名，不需要额外鉴权）
 //
-// 已知代价：客户端得开着；它一更新 DOM 变了这条就可能断；自动化操作客户端的合规性
+// 抗更新设计：所有页面选择器都是**候选列表 + 外置配置**（见 Selectors）。
+// 客户端小改版时，改 <dataDir>/doubao-app.json 就行，不用重编译。
+// 真大改版仍然会断 —— 这一点没有银弹，失败时会明确报"哪一步找不到了"。
+//
+// 已知代价：客户端得开着；生成期间键盘鼠标会被短暂接管；自动化操作客户端的合规性
 // 由使用者自己判断（代码里不隐藏这一点）。
 use crate::media;
 use base64::Engine as _;
+use serde::Deserialize;
 use serde_json::{json, Value};
 use std::io::Read;
 use std::net::{TcpStream, ToSocketAddrs};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// 默认调试端口。和常见的 9222 错开，免得和别的 Electron 应用撞。
@@ -32,17 +37,111 @@ const CANDIDATE_EXES: &[&str] = &[
     r"C:\Program Files (x86)\Doubao\Doubao.exe",
 ];
 
+/// 页面选择器（候选列表，按顺序找第一个命中的）。
+///
+/// 客户端更新时优先改 `<dataDir>/doubao-app.json`，格式：
+/// ```json
+/// { "editor": ["div.tiptap.ProseMirror"], "send_button": ["[aria-label=\"发送\"]"] }
+/// ```
+/// 只写要覆盖的字段即可，没写的用默认值。
+#[derive(Debug, Clone, Deserialize)]
+pub struct Selectors {
+    /// 输入框（要能 focus + 接收 insertText）
+    #[serde(default = "default_editor")]
+    pub editor: Vec<String>,
+    /// 发送按钮（要能拿到 bounding rect 去点）
+    #[serde(default = "default_send_button")]
+    pub send_button: Vec<String>,
+    /// 生成结果的 URL 特征（命中任一即认为是生成图）
+    #[serde(default = "default_gen_marks")]
+    pub gen_image_marks: Vec<String>,
+    /// 要排除的图片特征（UI 图标 / 头像 / 占位 svg）
+    #[serde(default = "default_exclude_marks")]
+    pub exclude_image_marks: Vec<String>,
+}
+
+fn default_editor() -> Vec<String> {
+    vec![
+        "div.tiptap.ProseMirror".into(),
+        "[contenteditable=\"true\"][role=\"textbox\"]".into(),
+        "[contenteditable=\"true\"]".into(),
+        "textarea".into(),
+    ]
+}
+fn default_send_button() -> Vec<String> {
+    vec![
+        "[aria-label=\"发送\"]".into(),
+        "[aria-label*=\"发送\"]".into(),
+        "[title*=\"发送\"]".into(),
+    ]
+}
+fn default_gen_marks() -> Vec<String> {
+    vec!["rc_gen_image".into(), "byteimg.com".into()]
+}
+fn default_exclude_marks() -> Vec<String> {
+    vec![
+        "chrome://".into(),
+        "/static/".into(),
+        "byteacctimg".into(),
+        "data:image/svg".into(),
+    ]
+}
+
+impl Default for Selectors {
+    fn default() -> Self {
+        Self {
+            editor: default_editor(),
+            send_button: default_send_button(),
+            gen_image_marks: default_gen_marks(),
+            exclude_image_marks: default_exclude_marks(),
+        }
+    }
+}
+
+impl Selectors {
+    /// 读 `<dataDir>/doubao-app.json`（可选）；读坏/不存在就用默认值。
+    pub fn load(data_dir: &Path) -> Self {
+        let path = data_dir.join("doubao-app.json");
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            return Self::default();
+        };
+        let defaults = Self::default();
+        match serde_json::from_str::<Selectors>(&text) {
+            Ok(mut s) => {
+                if s.editor.is_empty() {
+                    s.editor = defaults.editor;
+                }
+                if s.send_button.is_empty() {
+                    s.send_button = defaults.send_button;
+                }
+                if s.gen_image_marks.is_empty() {
+                    s.gen_image_marks = defaults.gen_image_marks;
+                }
+                if s.exclude_image_marks.is_empty() {
+                    s.exclude_image_marks = defaults.exclude_image_marks;
+                }
+                s
+            }
+            Err(err) => {
+                eprintln!("[doubao-app] doubao-app.json 解析失败，用默认选择器: {err}");
+                defaults
+            }
+        }
+    }
+}
+
 pub struct DoubaoAppConfig {
     pub port: u16,
     pub exe: Option<PathBuf>,
-    /// 一次生成最多等多久（实测 36–80 秒）
+    /// 单张图最多等多久。默认 15 分钟 —— 客户端界面上能看到进度，不用急着判失败。
     pub timeout: Duration,
     /// 参考图压缩后的上限（字节）。实测 2.3MB 拖不进去，压到 500KB 以内稳
     pub max_upload_bytes: usize,
+    pub selectors: Selectors,
 }
 
 impl DoubaoAppConfig {
-    pub fn from_env() -> Self {
+    pub fn from_env(data_dir: &Path) -> Self {
         let port = std::env::var("STAR_CANVAS_DOUBAO_PORT")
             .ok()
             .and_then(|v| v.parse::<u16>().ok())
@@ -59,12 +158,13 @@ impl DoubaoAppConfig {
         let timeout_secs = std::env::var("STAR_CANVAS_DOUBAO_TIMEOUT")
             .ok()
             .and_then(|v| v.parse::<u64>().ok())
-            .unwrap_or(180);
+            .unwrap_or(900);
         Self {
             port,
             exe,
             timeout: Duration::from_secs(timeout_secs),
             max_upload_bytes: 500 * 1024,
+            selectors: Selectors::load(data_dir),
         }
     }
 }
@@ -73,6 +173,8 @@ pub struct DoubaoAppRequest {
     pub prompt: String,
     /// 参考图字节（会被压缩后再拖进去）
     pub ref_images: Vec<(String, Vec<u8>)>,
+    /// 想要几张。客户端一次只出一张，所以这是**连续跑几次**，每张都算一次额度。
+    pub count: i64,
 }
 
 pub struct DoubaoAppImage {
@@ -88,7 +190,6 @@ struct Cdp {
 }
 
 impl Cdp {
-    /// 连上豆包客户端的 chat 页面。
     fn connect(port: u16) -> Result<Self, String> {
         let json_url = format!("http://127.0.0.1:{port}/json");
         let body = ureq::get(&json_url)
@@ -109,7 +210,6 @@ impl Cdp {
                             .map(|u| u.contains("doubao-chat/chat"))
                             .unwrap_or(false)
                     })
-                    // 退一步：任何 page 类型的都行
                     .or_else(|| {
                         list.iter().find(|p| {
                             p.get("type").and_then(|t| t.as_str()) == Some("page")
@@ -131,9 +231,8 @@ impl Cdp {
             .ok_or_else(|| "调试端口不可用".to_string())?;
         let stream = TcpStream::connect_timeout(&addr, Duration::from_secs(5))
             .map_err(|e| format!("连豆包调试端口失败: {e}"))?;
-        let read_timeout = Duration::from_secs(30);
         stream
-            .set_read_timeout(Some(read_timeout))
+            .set_read_timeout(Some(Duration::from_secs(30)))
             .map_err(|e| format!("设置读超时失败: {e}"))?;
         stream
             .set_write_timeout(Some(Duration::from_secs(10)))
@@ -144,7 +243,6 @@ impl Cdp {
         Ok(Self { socket, next_id: 1 })
     }
 
-    /// 发一条 CDP 命令，等它自己的响应（事件一律丢掉）。
     fn call(&mut self, method: &str, params: Value) -> Result<Value, String> {
         let id = self.next_id;
         self.next_id += 1;
@@ -167,7 +265,6 @@ impl Cdp {
                 Ok(v) => v,
                 Err(_) => continue,
             };
-            // 只认自己那条的响应
             if value.get("id").and_then(|v| v.as_u64()) != Some(id) {
                 continue;
             }
@@ -178,7 +275,6 @@ impl Cdp {
         }
     }
 
-    /// 在页面里跑一段表达式，拿返回值（by value）。
     fn eval(&mut self, expression: &str) -> Result<Value, String> {
         let result = self.call(
             "Runtime.evaluate",
@@ -187,8 +283,92 @@ impl Cdp {
         if let Some(exc) = result.get("exceptionDetails") {
             return Err(format!("页面里执行失败: {exc}"));
         }
-        Ok(result.get("result").and_then(|r| r.get("value")).cloned().unwrap_or(Value::Null))
+        Ok(result
+            .get("result")
+            .and_then(|r| r.get("value"))
+            .cloned()
+            .unwrap_or(Value::Null))
     }
+}
+
+// --- 由选择器生成的页面脚本 ------------------------------------------------
+
+fn js_str_list(v: &[String]) -> String {
+    serde_json::to_string(v).unwrap_or_else(|_| "[]".into())
+}
+
+/// focus 输入框，返回 "ok" 或 "no-editor"。
+fn script_focus_editor(s: &Selectors) -> String {
+    format!(
+        r#"(() => {{
+  const sels = {sels};
+  for (const s of sels) {{
+    let el = null;
+    try {{ el = document.querySelector(s); }} catch (e) {{ continue; }}
+    if (!el) continue;
+    el.focus();
+    const sel = window.getSelection();
+    if (sel) {{
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      range.collapse(false);
+      sel.removeAllRanges();
+      sel.addRange(range);
+    }}
+    return 'ok';
+  }}
+  return 'no-editor';
+}})()"#,
+        sels = js_str_list(&s.editor)
+    )
+}
+
+/// 输入框中心点（参考图拖放用）。
+fn script_editor_box(s: &Selectors) -> String {
+    format!(
+        r#"(() => {{
+  const sels = {sels};
+  for (const s of sels) {{
+    let el = null;
+    try {{ el = document.querySelector(s); }} catch (e) {{ continue; }}
+    if (!el) continue;
+    const r = el.getBoundingClientRect();
+    return [Math.round(r.left + r.width / 2), Math.round(r.top + r.height / 2)];
+  }}
+  return null;
+}})()"#,
+        sels = js_str_list(&s.editor)
+    )
+}
+
+/// 发送按钮中心点。
+fn script_send_btn(s: &Selectors) -> String {
+    format!(
+        r#"(() => {{
+  const sels = {sels};
+  for (const s of sels) {{
+    let el = null;
+    try {{ el = document.querySelector(s); }} catch (e) {{ continue; }}
+    if (!el) continue;
+    const r = el.getBoundingClientRect();
+    if (r.width < 2 || r.height < 2) continue;
+    return [Math.round(r.left + r.width / 2), Math.round(r.top + r.height / 2)];
+  }}
+  return null;
+}})()"#,
+        sels = js_str_list(&s.send_button)
+    )
+}
+
+/// 列出页面上的图片（按 URL 特征认定生成图，**不看加载状态** ——
+/// 懒加载的 img 的 naturalWidth 是 0，早先按尺寸过滤会漏掉同批里的其他张）。
+fn script_list_imgs(s: &Selectors) -> String {
+    format!(
+        r#"JSON.stringify(Array.from(document.querySelectorAll('img'))
+  .map(function (i) {{ return {{ src: String(i.src || ''), w: i.naturalWidth }}; }})
+  .filter(function (x) {{ return {marks}.some(function (m) {{ return x.src.indexOf(m) >= 0; }}); }}))"#,
+        marks = js_str_list(&s.gen_image_marks)
+    )
 }
 
 // --- 端口 / 启动客户端 ------------------------------------------------------
@@ -204,7 +384,6 @@ fn port_open(port: u16) -> bool {
     TcpStream::connect_timeout(&addr, Duration::from_millis(600)).is_ok()
 }
 
-/// 客户端没开调试端口时，用带参数的命令把它拉起来。
 fn ensure_running(config: &DoubaoAppConfig) -> Result<(), String> {
     if port_open(config.port) {
         return Ok(());
@@ -222,7 +401,6 @@ fn ensure_running(config: &DoubaoAppConfig) -> Result<(), String> {
         .spawn()
         .map_err(|e| format!("启动豆包客户端失败: {e}"))?;
 
-    // 等它把调试端口开起来
     for _ in 0..40 {
         std::thread::sleep(Duration::from_millis(500));
         if port_open(config.port) {
@@ -238,13 +416,9 @@ fn ensure_running(config: &DoubaoAppConfig) -> Result<(), String> {
 
 // --- 参考图压缩 -------------------------------------------------------------
 
-/// 压到能拖进输入框的尺寸/体积。
-///
-/// 实测：2.3MB 的原图通过 CDP 拖放进不去，39KB 的能进去。
-/// 所以上传前统一缩到最长边 1024、JPEG q85，并保证不超过 max_bytes。
+/// 压到能拖进输入框的尺寸/体积（实测 2.3MB 拖不进去、39KB 可以）。
 fn compress_for_upload(bytes: &[u8], max_side: u32, max_bytes: usize) -> Result<Vec<u8>, String> {
     if bytes.len() <= max_bytes {
-        // 已经够小：看一眼尺寸，超了还是要缩
         if let Ok(img) = image::load_from_memory(bytes) {
             if img.width() <= max_side && img.height() <= max_side {
                 return Ok(bytes.to_vec());
@@ -262,8 +436,7 @@ fn compress_for_upload(bytes: &[u8], max_side: u32, max_bytes: usize) -> Result<
         let rgb = scaled.to_rgb8();
         let mut out = Vec::new();
         let mut cursor = std::io::Cursor::new(&mut out);
-        let quality = 85u8;
-        let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut cursor, quality);
+        let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut cursor, 85);
         encoder
             .encode_image(&rgb)
             .map_err(|e| format!("参考图压缩失败: {e}"))?;
@@ -274,86 +447,44 @@ fn compress_for_upload(bytes: &[u8], max_side: u32, max_bytes: usize) -> Result<
     }
 }
 
-// --- 页面脚本 ---------------------------------------------------------------
+// --- 一次生成 ---------------------------------------------------------------
 
-/// 记录发送前页面上的生成图 URL（之后用差集找新图）。
-const SCRIPT_SNAPSHOT_IMGS: &str = r#"
-JSON.stringify([...document.querySelectorAll('img')]
-  .map((i) => String(i.src || ''))
-  .filter((s) => s.includes('rc_gen_image') || s.includes('byteimg.com')))
-"#;
+/// 发一次提示词，等出图，下载下来。
+fn generate_once(
+    cdp: &mut Cdp,
+    config: &DoubaoAppConfig,
+    prompt: &str,
+    ref_images: &[(String, Vec<u8>)],
+) -> Result<Vec<DoubaoAppImage>, String> {
+    let s = &config.selectors;
 
-/// 生成图判定（排除 UI 静态资源 / 头像 / 占位 svg）。
-const SCRIPT_GEN_IMGS: &str = r#"
-JSON.stringify([...document.querySelectorAll('img')]
-  .map((i) => ({ src: String(i.src || ''), w: i.naturalWidth }))
-  .filter((x) => x.w >= 300
-    && !x.src.startsWith('chrome://')
-    && !x.src.includes('/static/')
-    && !x.src.includes('byteacctimg')
-    && !x.src.startsWith('data:image/svg')))
-"#;
-
-const SCRIPT_FOCUS_EDITOR: &str = r#"
-(() => {
-  const ed = document.querySelector('div.tiptap.ProseMirror');
-  if (!ed) return 'no-editor';
-  ed.focus();
-  const sel = window.getSelection();
-  const range = document.createRange();
-  range.selectNodeContents(ed);
-  range.collapse(false);
-  sel.removeAllRanges();
-  sel.addRange(range);
-  return 'ok';
-})()
-"#;
-
-const SCRIPT_SEND_BTN: &str = r#"
-(() => {
-  const btn = document.querySelector('[aria-label="发送"]');
-  if (!btn) return null;
-  const r = btn.getBoundingClientRect();
-  return [Math.round(r.left + r.width / 2), Math.round(r.top + r.height / 2)];
-})()
-"#;
-
-const SCRIPT_EDITOR_BOX: &str = r#"
-(() => {
-  const ed = document.querySelector('div.tiptap.ProseMirror');
-  if (!ed) return null;
-  const r = ed.getBoundingClientRect();
-  return [Math.round(r.left + r.width / 2), Math.round(r.top + r.height / 2)];
-})()
-"#;
-
-// --- 主流程 -----------------------------------------------------------------
-
-/// 让豆包客户端生成一组图，返回图片字节。
-pub fn generate(config: &DoubaoAppConfig, req: &DoubaoAppRequest) -> Result<Vec<DoubaoAppImage>, String> {
-    ensure_running(config)?;
-    let mut cdp = Cdp::connect(config.port)?;
-
-    // 发送前快照，用来做差集
-    let before_raw = cdp.eval(SCRIPT_SNAPSHOT_IMGS)?;
-    let before: Vec<String> = before_raw
+    let before_raw = cdp.eval(&script_list_imgs(s))?;
+    let before: Vec<Value> = before_raw
         .as_str()
-        .and_then(|s| serde_json::from_str(s).ok())
+        .and_then(|t| serde_json::from_str(t).ok())
         .unwrap_or_default();
+    let before_urls: Vec<String> = before
+        .iter()
+        .filter_map(|i| i.get("src").and_then(|v| v.as_str()).map(str::to_string))
+        .collect();
 
-    // 聚焦输入框
-    let focused = cdp.eval(SCRIPT_FOCUS_EDITOR)?;
+    let focused = cdp.eval(&script_focus_editor(s))?;
     if focused.as_str() != Some("ok") {
-        return Err("找不到豆包的输入框（客户端界面可能变了）".into());
+        return Err(format!(
+            "找不到豆包的输入框。候选选择器都没命中：{:?}。\
+             客户端可能更新了 —— 改 <数据目录>/doubao-app.json 里的 editor 即可",
+            s.editor
+        ));
     }
-    let box_pos = cdp.eval(SCRIPT_EDITOR_BOX)?;
-    let (drop_x, drop_y) = match box_pos.as_array() {
-        Some(a) if a.len() == 2 => (a[0].as_i64().unwrap_or(820), a[1].as_i64().unwrap_or(741)),
+    let (drop_x, drop_y) = match cdp.eval(&script_editor_box(s))?.as_array() {
+        Some(a) if a.len() == 2 => (
+            a[0].as_i64().unwrap_or(820),
+            a[1].as_i64().unwrap_or(741),
+        ),
         _ => (820, 741),
     };
 
-    // 参考图：压缩后用真实拖放事件塞进去
-    for (idx, (name, bytes)) in req.ref_images.iter().enumerate().take(4) {
+    for (idx, (name, bytes)) in ref_images.iter().enumerate().take(4) {
         let compressed = match compress_for_upload(bytes, 1024, config.max_upload_bytes) {
             Ok(b) => b,
             Err(err) => {
@@ -376,16 +507,20 @@ pub fn generate(config: &DoubaoAppConfig, req: &DoubaoAppRequest) -> Result<Vec<
         std::thread::sleep(Duration::from_millis(1200));
     }
 
-    // 写提示词（走真实输入事件，ProseMirror 才认）
-    cdp.call("Input.insertText", json!({ "text": req.prompt }))
+    cdp.call("Input.insertText", json!({ "text": prompt }))
         .map_err(|e| format!("往豆包输入框写提示词失败: {e}"))?;
     std::thread::sleep(Duration::from_millis(800));
 
-    // 点发送
-    let btn = cdp.eval(SCRIPT_SEND_BTN)?;
+    let btn = cdp.eval(&script_send_btn(s))?;
     let (bx, by) = match btn.as_array() {
         Some(a) if a.len() == 2 => (a[0].as_i64().unwrap_or(0), a[1].as_i64().unwrap_or(0)),
-        _ => return Err("找不到豆包的发送按钮（客户端界面可能变了）".into()),
+        _ => {
+            return Err(format!(
+                "找不到豆包的发送按钮。候选选择器都没命中：{:?}。\
+                 客户端可能更新了 —— 改 <数据目录>/doubao-app.json 里的 send_button 即可",
+                s.send_button
+            ))
+        }
     };
     for ty in ["mouseMoved", "mousePressed", "mouseReleased"] {
         let mut params = json!({ "type": ty, "x": bx, "y": by, "pointerType": "mouse" });
@@ -398,35 +533,54 @@ pub fn generate(config: &DoubaoAppConfig, req: &DoubaoAppRequest) -> Result<Vec<
         std::thread::sleep(Duration::from_millis(80));
     }
 
-    // 等新图出现
+    // 等图出现，并且**等数量稳定下来**再收。
+    //
+    // 踩过的坑（2026-12-12）：豆包一次可以出多张（要求"四张"时它真给了 4 张，
+    // 横排在同一个 image-wrapper 里）。早先的实现只按 `naturalWidth >= 300` 过滤、
+    // 并且在第一张出现时就 break —— 结果是懒加载还没加载的那几张全被漏掉，
+    // 只抓到 1 张。所以这里改成：
+    //   ① 只按 URL 特征认图（不看加载状态，未加载的 img 也有 src）
+    //   ② 连续 3 轮（9 秒）数量不再增长才认为出完了
     let deadline = Instant::now() + config.timeout;
-    let found: Vec<String> = loop {
+    let mut collected: Vec<String> = Vec::new();
+    let mut stable_rounds = 0u32;
+    loop {
         if Instant::now() > deadline {
-            return Err(format!(
-                "等豆包出图超时（{} 秒）。客户端可能还在生成，或者这次它没走生图",
-                config.timeout.as_secs()
-            ));
+            if collected.is_empty() {
+                return Err(format!(
+                    "等豆包出图超时（{} 秒）。客户端可能还在生成（界面上能看到进度），\
+                     也可能是这次它没走生图 —— 再点一次生成试试",
+                    config.timeout.as_secs()
+                ));
+            }
+            break;
         }
         std::thread::sleep(Duration::from_secs(3));
-        let raw = match cdp.eval(SCRIPT_GEN_IMGS) {
+        let raw = match cdp.eval(&script_list_imgs(s)) {
             Ok(v) => v,
             Err(_) => continue,
         };
         let imgs: Vec<Value> = raw
             .as_str()
-            .and_then(|s| serde_json::from_str(s).ok())
+            .and_then(|t| serde_json::from_str(t).ok())
             .unwrap_or_default();
         let fresh: Vec<String> = imgs
             .iter()
-            .filter_map(|i| i.get("src").and_then(|s| s.as_str()).map(str::to_string))
-            .filter(|s| !before.contains(s))
+            .filter_map(|i| i.get("src").and_then(|v| v.as_str()).map(str::to_string))
+            .filter(|u| !before_urls.contains(u))
             .collect();
-        if !fresh.is_empty() {
-            break fresh;
+        if fresh.len() > collected.len() {
+            collected = fresh;
+            stable_rounds = 0;
+        } else if !collected.is_empty() {
+            stable_rounds += 1;
+            if stable_rounds >= 3 {
+                break;
+            }
         }
-    };
+    }
+    let found = collected;
 
-    // 下载
     let agent = ureq::AgentBuilder::new()
         .timeout(Duration::from_secs(120))
         .build();
@@ -444,12 +598,65 @@ pub fn generate(config: &DoubaoAppConfig, req: &DoubaoAppRequest) -> Result<Vec<
         if bytes.is_empty() {
             continue;
         }
-        let mime = media::sniff_image_mime(&bytes).to_string();
-        out.push(DoubaoAppImage { bytes, mime });
+        out.push(DoubaoAppImage {
+            mime: media::sniff_image_mime(&bytes).to_string(),
+            bytes,
+        });
     }
     if out.is_empty() {
         return Err("豆包出了图，但一张都没下载下来".into());
     }
+    Ok(out)
+}
+
+/// 让豆包客户端生成图片。
+///
+/// `count` 是**理想张数**，不是"必须跑几次"：
+/// 豆包一次请求本身就可能出多张（要求"四张"时它给过 4 张），所以策略是
+/// **发一次 → 收全部 → 够数就停；不够才补发**，最多补到 count 轮。
+/// 这样要 4 张、它一次给 4 张时，只花 1 次额度。
+pub fn generate(
+    config: &DoubaoAppConfig,
+    req: &DoubaoAppRequest,
+) -> Result<Vec<DoubaoAppImage>, String> {
+    ensure_running(config)?;
+    let mut cdp = Cdp::connect(config.port)?;
+
+    let want = req.count.clamp(1, 8) as usize;
+    let mut out: Vec<DoubaoAppImage> = Vec::new();
+    let mut round = 0usize;
+    while out.len() < want && round < want {
+        let prompt = if round == 0 {
+            req.prompt.clone()
+        } else {
+            let still = want.saturating_sub(out.len());
+            format!(
+                "{}（再画 {} 张，换个构图和角度，保持本体一致）",
+                req.prompt, still
+            )
+        };
+        match generate_once(&mut cdp, config, &prompt, &req.ref_images) {
+            Ok(mut imgs) => out.append(&mut imgs),
+            Err(err) => {
+                if out.is_empty() {
+                    return Err(err);
+                }
+                eprintln!(
+                    "[doubao-app] 第 {} 轮失败，返回已拿到的 {} 张: {err}",
+                    round + 1,
+                    out.len()
+                );
+                break;
+            }
+        }
+        round += 1;
+        if out.len() < want {
+            // 给客户端一点时间收尾（界面上还有"已完成"的动画）
+            std::thread::sleep(Duration::from_secs(2));
+        }
+    }
+    // 一次请求有时会比要求的更多，按用户要的数量截断
+    out.truncate(want);
     Ok(out)
 }
 

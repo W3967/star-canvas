@@ -809,6 +809,11 @@ export function ChatDrawer({
             ))}
           </div>
         )}
+        {mode === "image" && channel === "doubao-app" && count > 1 && (
+          <p className="mt-1 text-[11px] leading-relaxed text-[var(--dim)]">
+            豆包一次可能出多张；够 {count} 张就停，不够才自动补发（每次补发算一次额度）
+          </p>
+        )}
         {mode === "video" && (
           <div className="mt-2 flex flex-wrap items-center gap-1.5">
             <span className="text-[11.5px] text-[var(--dim)]">时长</span>
