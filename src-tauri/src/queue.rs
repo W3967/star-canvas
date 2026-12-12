@@ -48,7 +48,13 @@ fn set_task_status(
     db::upsert_task(&conn, &task)
 }
 
-/// 把参考节点的原图字节读出来（给 ComfyUI 上传用）。
+/// 把参考图的字节读出来（给 ComfyUI / 豆包客户端上传用）。
+///
+/// 参考图有两个来源：
+///   - 画布节点：`ref_node_ids` 里直接是节点 id
+///   - 资产库：`ref_node_ids` 里写成 `asset:<资产id>`（P015：生成时能直接从资产库挑图，
+///     不用先把图拖到画布上再 @ 它）
+///
 /// 先在锁内收集 key，出锁后再读文件，避免持锁做 IO。
 fn collect_ref_images(
     db: &Db,
@@ -59,6 +65,12 @@ fn collect_ref_images(
         let conn = db.lock();
         let mut out = Vec::new();
         for id in ref_node_ids {
+            if let Some(asset_id) = id.strip_prefix("asset:") {
+                if let Some(asset) = crate::assets::get(&conn, asset_id)? {
+                    out.push((format!("asset-{asset_id}"), asset.blob_key));
+                }
+                continue;
+            }
             if let Some(node) = db::get_node(&conn, board_id, id)? {
                 if let Some(key) = node.image_blob_key {
                     out.push((id.clone(), key));
@@ -333,8 +345,12 @@ fn land_result_node(
 
     let conn = db.lock();
     db::upsert_node(&conn, &node)?;
-    // 血缘：每个参考节点 → 结果节点
+    // 血缘：每个参考节点 → 结果节点。
+    // 资产库来的参考（`asset:xxx`）不是画布节点，不建边，否则会留下悬空连线。
     for from in &task.ref_node_ids {
+        if from.starts_with("asset:") {
+            continue;
+        }
         db::create_edge(&conn, &task.board_id, from, &node_id, "参考")?;
     }
     db::touch_board(&conn, &task.board_id, now_ms())?;

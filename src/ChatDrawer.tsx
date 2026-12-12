@@ -148,6 +148,14 @@ export function ChatDrawer({
   const tasks = useMemo(() => conversation.data?.tasks ?? [], [conversation.data]);
   const taskById = useMemo(() => new Map(tasks.map((t) => [t.id, t])), [tasks]);
   const nodeById = useMemo(() => new Map(nodes.map((n) => [n.id, n])), [nodes]);
+  // P015：资产库里的图也能直接当参考（不用先拖到画布上再 @）。
+  // refs 里用 `asset:<id>` 表示资产，后端 collect_ref_images 认这个前缀。
+  const assetsQuery = useQuery({ queryKey: ["assets"], queryFn: () => api.listAssets({}) });
+  const assetsById = useMemo(
+    () => new Map((assetsQuery.data ?? []).map((a) => [a.id, a])),
+    [assetsQuery.data],
+  );
+  const [assetPickerOpen, setAssetPickerOpen] = useState(false);
   const pendingCount = tasks.filter(
     (t) => t.status === "pending" || t.status === "generating",
   ).length;
@@ -392,6 +400,38 @@ export function ChatDrawer({
     }`;
 
   const refChip = (nodeId: string, removable: boolean): ReactNode => {
+    // P015：资产库来的参考
+    if (nodeId.startsWith("asset:")) {
+      const asset = assetsById.get(nodeId.slice("asset:".length));
+      if (!asset) return null;
+      const src = asset.thumbUrl ?? asset.originalUrl ?? "";
+      return (
+        <span
+          key={nodeId}
+          className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-[rgba(122,197,242,0.45)] bg-[rgba(122,197,242,0.10)] py-0.5 pl-1 pr-2 text-xs text-[var(--text)]"
+        >
+          {src ? (
+            <img src={src} alt="" className="h-5 w-5 shrink-0 rounded-full object-cover" />
+          ) : (
+            <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-white/10 text-[var(--dim)]">
+              <CIcon name="image" size={11} />
+            </span>
+          )}
+          <span className="min-w-0 truncate">资产 · {asset.title}</span>
+          {removable && (
+            <button
+              type="button"
+              aria-label={`移除资产「${asset.title}」`}
+              className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[var(--dim)] hover:bg-white/10 hover:text-[var(--text)]"
+              style={{ minHeight: 0 }}
+              onClick={() => setRefs((prev) => prev.filter((id) => id !== nodeId))}
+            >
+              <CIcon name="x" size={11} />
+            </button>
+          )}
+        </span>
+      );
+    }
     const node = nodeById.get(nodeId);
     if (!node) return null;
     const thumb = nodeThumb(node);
@@ -850,9 +890,68 @@ export function ChatDrawer({
           </div>
         )}
 
-        {refs.length > 0 && (
-          <div className="mt-2.5 flex flex-wrap gap-1.5" aria-label="已引用的节点">
-            {refs.map((id) => refChip(id, true))}
+        {/* 参考区常显：没有引用时也要能看到「资产」入口 */}
+        <div className="mt-2.5 flex flex-wrap items-center gap-1.5" aria-label="已引用的节点">
+          {refs.map((id) => refChip(id, true))}
+          <button
+            type="button"
+            aria-label="从资产库选参考图"
+            title="从资产库挑一张当参考"
+            className="inline-flex min-h-6 items-center gap-1 rounded-full border border-dashed border-white/25 px-2 py-0.5 text-[11.5px] text-[var(--dim)] transition hover:border-white/45 hover:text-[var(--text)]"
+            onClick={() => setAssetPickerOpen((v) => !v)}
+          >
+            <CIcon name="folder" size={11} />
+            资产
+          </button>
+        </div>
+
+        {assetPickerOpen && (
+          <div
+            className="mt-1.5 max-h-56 overflow-y-auto rounded-2xl border border-[var(--border)] p-2"
+            style={{ background: "rgba(16,26,52,0.98)" }}
+            role="listbox"
+            aria-label="从资产库选参考图"
+          >
+            {(assetsQuery.data ?? []).length === 0 ? (
+              <p className="px-2 py-2 text-[12.5px] text-[var(--dim)]">
+                资产库还是空的 —— 去侧边栏「资产」里导入图片
+              </p>
+            ) : (
+              <div className="grid grid-cols-5 gap-1.5">
+                {(assetsQuery.data ?? []).map((asset) => {
+                  const refId = `asset:${asset.id}`;
+                  const picked = refs.includes(refId);
+                  const src = asset.thumbUrl ?? asset.originalUrl ?? "";
+                  return (
+                    <button
+                      key={asset.id}
+                      type="button"
+                      role="option"
+                      aria-selected={picked}
+                      title={asset.title}
+                      className={`relative aspect-square overflow-hidden rounded-lg border transition ${
+                        picked ? "border-[var(--accent)] ring-1 ring-[var(--accent)]" : "border-white/10 hover:border-white/35"
+                      }`}
+                      onClick={() => {
+                        setRefs((prev) =>
+                          prev.includes(refId)
+                            ? prev.filter((id) => id !== refId)
+                            : [...prev, refId].slice(0, 12),
+                        );
+                      }}
+                    >
+                      {src ? (
+                        <img src={src} alt={asset.title} className="h-full w-full object-cover" />
+                      ) : (
+                        <span className="flex h-full w-full items-center justify-center text-[var(--dim)]">
+                          <CIcon name="image" size={16} />
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
         )}
 

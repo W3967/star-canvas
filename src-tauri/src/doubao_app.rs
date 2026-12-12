@@ -400,9 +400,15 @@ fn ensure_running(config: &DoubaoAppConfig) -> Result<(), String> {
     if !exe.exists() {
         return Err(format!("豆包客户端路径不存在: {}", exe.display()));
     }
+    // 必须把客户端的 stdout/stderr 丢掉：
+    // 豆包是 Electron 应用，启动后会把大量内部 ERROR 打到 stderr，
+    // 如果继承我们的管道，会把画布自己的日志整个淹掉（实测刷了几十万字节）。
     std::process::Command::new(exe)
         .arg(format!("--remote-debugging-port={}", config.port))
         .arg("--remote-allow-origins=*")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .stdin(std::process::Stdio::null())
         .spawn()
         .map_err(|e| format!("启动豆包客户端失败: {e}"))?;
 
@@ -465,6 +471,23 @@ fn count_blobs(cdp: &mut Cdp) -> usize {
         .ok()
         .and_then(|v| v.as_u64())
         .unwrap_or(0) as usize
+}
+
+/// 从生成图 URL 里取出**稳定的图片 id**。
+///
+/// 为什么需要它：豆包返回的 CDN URL 带签名参数（`rcl`、`x-signature`、`x-expires`），
+/// 页面重新加载后同一张图的 URL 会变，直接拿整串 URL 做差集会把**旧图当成新图**
+/// 下载下来（实测踩过：提示词没发出去，却"成功"拿到一张几十分钟前的马克杯）。
+/// 只比 `id` 这一段，签名怎么变都还是同一张。
+fn gen_image_id(url: &str) -> String {
+    match url.split("/rc_gen_image/").nth(1) {
+        Some(rest) => rest
+            .split(['~', '?'])
+            .next()
+            .unwrap_or(rest)
+            .to_string(),
+        None => url.to_string(),
+    }
 }
 
 /// 等聊天界面真的渲染出来（输入框在 + 页面加载完）。
@@ -532,9 +555,11 @@ fn generate_once(
         .as_str()
         .and_then(|t| serde_json::from_str(t).ok())
         .unwrap_or_default();
-    let before_urls: Vec<String> = before
+    // 用**稳定的图片 id** 做差集：URL 的签名参数每次加载都会变，
+    // 整串比对会把同一张旧图当成新图（见 gen_image_id 的注释）。
+    let before_ids: Vec<String> = before
         .iter()
-        .filter_map(|i| i.get("src").and_then(|v| v.as_str()).map(str::to_string))
+        .filter_map(|i| i.get("src").and_then(|v| v.as_str()).map(gen_image_id))
         .collect();
 
     let focused = cdp.eval(&script_focus_editor(s))?;
@@ -683,7 +708,7 @@ fn generate_once(
         let fresh: Vec<String> = imgs
             .iter()
             .filter_map(|i| i.get("src").and_then(|v| v.as_str()).map(str::to_string))
-            .filter(|u| !before_urls.contains(u))
+            .filter(|u| !before_ids.contains(&gen_image_id(u)))
             .collect();
         if fresh.len() > collected.len() {
             collected = fresh;
