@@ -16,5 +16,8 @@ public/preset-assets
 *.err
 test-media/
 
+# 实测时备份的数据目录
+_data-backup-*/
+
 # 图标源图要提交（icons/ 由它生成）
 !icon-source.png
