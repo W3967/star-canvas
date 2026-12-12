@@ -20,7 +20,15 @@ export default defineConfig(({ command }) => ({
     watch: {
       // 编辑器原子写会在源码旁留 .<name>.<pid>.<hash>.tmpdir/ 目录，
       // Windows 上 Vite 的 fs watcher 盯到它就会 EBUSY 崩掉，直接忽略。
-      ignored: ["**/.*.tmpdir/**", "**/*.tmp", "**/node_modules/**", "**/dist/**"],
+      // src-tauri/target 同理：cargo 重编译时在写 .dll，watcher 撞上去直接
+      // EBUSY 把整个 dev 服务器带崩（2026-12-12 实测踩到过一次）。
+      ignored: [
+        "**/.*.tmpdir/**",
+        "**/*.tmp",
+        "**/node_modules/**",
+        "**/dist/**",
+        "**/src-tauri/target/**",
+      ],
     },
   },
   build: {

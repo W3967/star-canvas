@@ -42,6 +42,7 @@ import { SettingsPanel } from "./SettingsPanel";
 import { Sidebar } from "./Sidebar";
 import { QuickComposer } from "./QuickComposer";
 import { ASSET_DRAG_TYPE } from "./lib/assetDrag";
+import { listen } from "@tauri-apps/api/event";
 import { save } from "@tauri-apps/plugin-dialog";
 import {
   ChatDrawer,
@@ -1367,6 +1368,53 @@ export function App() {
   });
   const [sidebarOverride, setSidebarOverride] = useState<boolean | null>(null);
   const sidebarCollapsed = sidebarOverride ?? settingsQuery.data?.sidebarCollapsed ?? false;
+
+  // 界面自刷新：MCP server / 后台任务写完数据库 → 后端发 data-changed → 这里 invalidate。
+  // 以前要切板或重启才看得见，因为前端不知道"另一个进程写了 SQLite"。
+  //
+  // 自己写库也会改文件，所以先记一笔本地写入时间：刚有 mutation 在跑/刚跑完就跳过，
+  // 否则拖动节点、改标题这些操作会被自己的刷新打断。
+  const lastLocalWriteRef = useRef(0);
+  useEffect(() => {
+    const cache = queryClient.getMutationCache();
+    return cache.subscribe(() => {
+      lastLocalWriteRef.current = Date.now();
+    });
+  }, [queryClient]);
+
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    let lastRefresh = 0;
+    const onExternalChange = () => {
+      if (disposed) return;
+      const now = Date.now();
+      // 本地刚写过（2.5s 内）→ 当成自己引起的抖动
+      if (now - lastLocalWriteRef.current < 2500) return;
+      // 外部连续写的时候别打成一串请求
+      if (now - lastRefresh < 900) return;
+      lastRefresh = now;
+      void queryClient.invalidateQueries({ queryKey: ["boards"] });
+      const currentBoardId = boardIdRef.current;
+      if (currentBoardId) {
+        void queryClient.invalidateQueries({ queryKey: ["board", currentBoardId] });
+        void queryClient.invalidateQueries({ queryKey: ["conversation", currentBoardId] });
+      }
+    };
+    // 注册失败不是致命问题：界面只是回到「要切板才刷新」的老行为
+    void listen("data-changed", onExternalChange)
+      .then((fn) => {
+        if (disposed) fn();
+        else unlisten = fn;
+      })
+      .catch((error: unknown) => {
+        console.error("[data-changed] 监听注册失败", error);
+      });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, [queryClient]);
 
   const toggleSidebar = useCallback(() => {
     const next = !(sidebarOverride ?? settingsQuery.data?.sidebarCollapsed ?? false);

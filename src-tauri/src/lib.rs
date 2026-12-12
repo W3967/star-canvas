@@ -27,7 +27,7 @@ use std::path::PathBuf;
 use tauri::{
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    Manager, State,
+    Emitter, Manager, State,
 };
 
 /// 全局状态：一个数据库连接 + 数据目录。
@@ -1180,7 +1180,10 @@ pub fn run() {
                     _ => {}
                 }
             });
+            let db_watch = database.clone();
             app.manage(AppState { db: database });
+            // 界面自刷新：数据库文件被谁改了都通知前端一声（MCP / 后台任务 / 另一个进程）
+            spawn_data_watcher(app.handle().clone(), db_watch.data_dir.clone());
 
             let show_item = MenuItem::with_id(app, "show", "显示主窗口", true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "quit", "退出星空画布", true, None::<&str>)?;
@@ -1286,4 +1289,52 @@ fn reveal_main_window(app: &tauri::AppHandle) {
         let _ = window.unminimize();
         let _ = window.set_focus();
     }
+}
+
+/// 数据文件变化监听（界面自刷新）。
+///
+/// 以前 MCP server 或后台任务写完数据库，界面要切板/重启才看得见 —— 因为
+/// 前端只在 React Query 失效时才重新拉数据，而「另一个进程写了 SQLite」这件事
+/// 它根本不知道。
+///
+/// 做法：轮询数据库文件的 (mtime, size)。WAL 模式下任何写入都会落到
+/// `star-canvas.sqlite3-wal`，所以不管谁写的（MCP、另一个进程、本进程的后台
+/// 线程），文件都会动一下。变了就往前端发 `data-changed`。
+///
+/// 只读文件元数据，1.2 秒一次，开销可以忽略。用轮询而不是 notify 是为了不引新依赖。
+/// 自己写库引起的抖动由前端侧过滤（本地刚有 mutation 就不刷）。
+fn spawn_data_watcher(app: tauri::AppHandle, data_dir: PathBuf) {
+    use std::time::{Duration, SystemTime};
+
+    fn stamp(path: &std::path::Path) -> (u128, u64) {
+        match std::fs::metadata(path) {
+            Ok(meta) => {
+                let ms = meta
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
+                    .map(|d| d.as_millis())
+                    .unwrap_or(0);
+                (ms, meta.len())
+            }
+            Err(_) => (0, 0),
+        }
+    }
+
+    let main_db = data_dir.join("star-canvas.sqlite3");
+    let wal = data_dir.join("star-canvas.sqlite3-wal");
+
+    std::thread::spawn(move || {
+        let mut last = (stamp(&main_db), stamp(&wal));
+        loop {
+            std::thread::sleep(Duration::from_millis(1200));
+            let now = (stamp(&main_db), stamp(&wal));
+            if now == last {
+                continue;
+            }
+            last = now;
+            // 带上时间戳，前端只当成一个「有变化」的信号
+            let _ = app.emit("data-changed", serde_json::json!({ "at": now_ms() }));
+        }
+    });
 }
