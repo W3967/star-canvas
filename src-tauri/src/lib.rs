@@ -15,6 +15,7 @@ pub mod media;
 pub mod preset;
 pub mod queue;
 pub mod secrets;
+pub mod settings;
 
 use base64::Engine as _;
 use db::{
@@ -212,6 +213,37 @@ fn set_ark_key(state: State<AppState>, key: String) -> Result<(), String> {
 #[tauri::command]
 fn ark_key_configured(state: State<AppState>) -> Result<bool, String> {
     Ok(secrets::ark_configured(&state.db.data_dir))
+}
+
+/// P008：设置（默认通道 + 日阈值）。密钥不在这里。
+#[tauri::command]
+fn get_settings(state: State<AppState>) -> Result<settings::Settings, String> {
+    Ok(settings::load(&state.db.data_dir))
+}
+
+#[tauri::command]
+fn save_settings(state: State<AppState>, settings: settings::Settings) -> Result<(), String> {
+    settings::save(&state.db.data_dir, &settings)
+}
+
+/// P008：用量统计（最近 N 天，默认 30）。
+#[tauri::command]
+fn usage_stats(
+    state: State<AppState>,
+    days: Option<i64>,
+) -> Result<settings::UsageStats, String> {
+    settings::usage(&state.db, days.unwrap_or(30))
+}
+
+/// P008：写入 DeepSeek 密钥（设置页用），与 set_ark_key 对称。
+#[tauri::command]
+fn set_deepseek_key(state: State<AppState>, key: String) -> Result<(), String> {
+    secrets::seal(&state.db.data_dir, &key)
+}
+
+#[tauri::command]
+fn deepseek_key_configured(state: State<AppState>) -> Result<bool, String> {
+    Ok(secrets::configured(&state.db.data_dir))
 }
 
 /// 调试/验收用：当前 schema 版本与各表行数。
@@ -1077,6 +1109,11 @@ pub fn run() {
             data_stats,
             set_ark_key,
             ark_key_configured,
+            get_settings,
+            save_settings,
+            usage_stats,
+            set_deepseek_key,
+            deepseek_key_configured,
             // P003：前端 api.* 语义命令
             ensure_default_board,
             get_conversation,

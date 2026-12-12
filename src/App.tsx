@@ -30,6 +30,7 @@ import { OneScreen, bytesToBase64 } from "./lib/compat";
 import { FIELDS } from "./lib/fields";
 import { api, type ApiResponse, type BoardMeta, type Snapshot } from "./api";
 import { PRESET_ASSETS } from "./presets";
+import { SettingsPanel } from "./SettingsPanel";
 import {
   ChatDrawer,
   TASK_STATUS_META,
@@ -1389,6 +1390,8 @@ export function App() {
   const [histVersion, setHistVersion] = useState(0);
   const [chatOpen, setChatOpen] = useState(false);
   const [checklistOpen, setChecklistOpen] = useState(false);
+  // P008：设置/用量弹层
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [boardMenuOpen, setBoardMenuOpen] = useState(false);
   const [boardDialog, setBoardDialog] = useState<
     | { mode: "create" }
@@ -3966,6 +3969,15 @@ export function App() {
         </button>
         <button
           type="button"
+          aria-label="设置"
+          title="通道、密钥与用量统计"
+          className={headerButton}
+          onClick={() => setSettingsOpen(true)}
+        >
+          设置
+        </button>
+        <button
+          type="button"
           aria-label="整理画布"
           title="按左输入右结果分层排布,可撤销"
           className={`${headerButton} font-medium`}
@@ -5841,6 +5853,11 @@ export function App() {
         selectedNodes={selectedNodes}
         onLocate={locateFromChat}
         onNotice={showNotice}
+      />
+
+      <SettingsPanel
+        open={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
       />
     </OneScreen>
   );
