@@ -4703,6 +4703,16 @@ export function App() {
                 <p className="mt-1.5 text-sm leading-relaxed text-[var(--dim)]">
                   把兰未晞的设定集摆回来:S1 基准、锁定清单、S2–S12 打组排布,参考关系一并连好。
                 </p>
+                {/* P015-④：空画布上的操作提示（对照 TapNow 的空状态引导） */}
+                <p className="mt-2 text-[12.5px] leading-relaxed text-[var(--muted)]">
+                  按住{" "}
+                  <kbd className="rounded border border-white/25 px-1.5 py-0.5 text-[11px] text-[var(--text)]">
+                    空格
+                  </kbd>{" "}
+                  说一句要画的，选中的卡片会当参考
+                  <br />
+                  双击空白新建卡片 · 或者直接把图片拖进来
+                </p>
                 <button
                   type="button"
                   disabled={seedMutation.isPending}
