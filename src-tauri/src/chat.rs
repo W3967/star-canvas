@@ -134,6 +134,15 @@ fn complete(
         "content": clip(&user_content, 8000),
     }));
 
+    post_messages(config, key, messages)
+}
+
+/// 发一次 chat/completions 请求，取回复正文。
+fn post_messages(
+    config: &ChatConfig,
+    key: &str,
+    messages: Vec<Value>,
+) -> Result<String, String> {
     let payload = serde_json::json!({
         "model": config.model,
         "messages": messages,
@@ -172,8 +181,34 @@ fn complete(
     parsed
         .pointer("/choices/0/message/content")
         .and_then(|value| value.as_str())
-        .map(|content| content.to_string())
+        .map(|content| content.trim().to_string())
         .ok_or_else(|| "DeepSeek 响应里没有回复正文".into())
+}
+
+/// P015-③：把一句话扩写成完整的绘图提示词（不碰对话历史，纯工具调用）。
+///
+/// 对照 TapNow 的「Tab 帮我描述」：用户只写「画一只猫」，这里补上构图、光线、
+/// 画风这些细节，生成质量会明显不一样。
+pub fn enhance_prompt(database: &Db, brief: &str) -> Result<String, String> {
+    let brief = brief.trim();
+    if brief.is_empty() {
+        return Err("先写一句想画什么".into());
+    }
+    let config = ChatConfig::from_env();
+    let key = secrets::open(&database.data_dir)?
+        .ok_or_else(|| "还没有配置 DeepSeek 密钥".to_string())?;
+    let messages = vec![
+        serde_json::json!({
+            "role": "system",
+            "content": "你是绘图提示词助手。用户给你一句很短的画画想法，你把它扩写成一段适合 AI 生图的中文提示词。\n规则：\n- 只输出提示词本身，不要解释、不要引号、不要分点、不要换行\n- 保留用户原本的主体和意图，绝不换题材\n- 补充这些维度：主体细节、姿态或构图、服饰或材质、环境、光线、色调、画风\n- 控制在 120 个汉字以内\n- 不要编造用户没说、也推不出来的专有名词（比如人名、品牌）"
+        }),
+        serde_json::json!({ "role": "user", "content": clip(brief, 2000) }),
+    ];
+    match post_messages(&config, &key, messages) {
+        Ok(text) if !text.is_empty() => Ok(redact(&key, &text)),
+        Ok(_) => Err("DeepSeek 没有返回文字".into()),
+        Err(err) => Err(redact(&key, &err)),
+    }
 }
 
 fn node_context(conn: &rusqlite::Connection, board_id: &str, ids: &[String]) -> Result<String, String> {

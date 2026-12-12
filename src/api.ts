@@ -365,6 +365,8 @@ export interface StarCanvasApi {
   usageStats(days?: number): Promise<UsageStats>;
   setDeepseekKey(key: string): Promise<{ ok: true }>;
   deepseekKeyConfigured(): Promise<boolean>;
+  /** P015-③：把一句话扩写成完整的绘图提示词 */
+  enhancePrompt(brief: string): Promise<string>;
   setArkKey(key: string): Promise<{ ok: true }>;
   arkKeyConfigured(): Promise<boolean>;
   /** P009c：把节点原图复制到指定路径（保存框由前端先弹）。 */
@@ -768,6 +770,10 @@ function createTauriApi(): StarCanvasApi {
 
     async deepseekKeyConfigured() {
       return invoke<boolean>("deepseek_key_configured", {});
+    },
+
+    async enhancePrompt(brief: string) {
+      return invoke<string>("enhance_prompt", { brief });
     },
 
     async setArkKey(key: string) {

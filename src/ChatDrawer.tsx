@@ -188,6 +188,15 @@ export function ChatDrawer({
   const [style, setStyle] = useState("none");
   const styleRef = useRef(style);
   styleRef.current = style;
+  // P015-③：AI 帮写提示词
+  const [enhanceError, setEnhanceError] = useState("");
+  const enhanceMutation = useMutation({
+    mutationFn: (brief: string) => api.enhancePrompt(brief),
+    onSuccess: (better) => {
+      if (better) setText(better);
+    },
+    onError: (err) => setEnhanceError(String((err as Error)?.message ?? err)),
+  });
   const [mention, setMention] = useState<{ query: string; start: number } | null>(
     null,
   );
@@ -914,7 +923,25 @@ export function ChatDrawer({
                 {s.label}
               </button>
             ))}
+            {/* P015-③：把一句话扩成完整提示词 */}
+            <button
+              type="button"
+              aria-label="帮我写提示词"
+              title="用 DeepSeek 把输入框里的话扩成完整提示词"
+              disabled={!text.trim() || enhanceMutation.isPending}
+              className="ml-auto inline-flex min-h-8 shrink-0 items-center gap-1 rounded-full border border-white/20 px-2.5 text-[12px] text-[var(--dim)] transition hover:border-[var(--accent)] hover:text-[var(--text)] disabled:opacity-40"
+              onClick={() => {
+                setEnhanceError("");
+                enhanceMutation.mutate(text.trim());
+              }}
+            >
+              <CIcon name="sparkles" size={12} />
+              {enhanceMutation.isPending ? "写…" : "帮我写"}
+            </button>
           </div>
+        )}
+        {enhanceError && (
+          <p className="mt-1.5 text-[11.5px] text-[#ff8a8a]">帮写失败：{enhanceError}</p>
         )}
 
         {/* 参考区常显：没有引用时也要能看到「资产」入口 */}

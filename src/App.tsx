@@ -4755,6 +4755,7 @@ export function App() {
             }}
             style={quickStyle}
             onStyleChange={setQuickStyle}
+            onEnhance={(brief) => api.enhancePrompt(brief)}
             onCancel={() => setComposerOpen(false)}
             onSubmit={(text) => void submitComposer(text)}
           />

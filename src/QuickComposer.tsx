@@ -6,6 +6,7 @@
 // 发送走和对话抽屉同一条链路（api.sendMessage），所以生成任务、对话记录、
 // 状态轮询全都复用，不另起一套。
 import { useEffect, useRef, useState } from "react";
+import { Icon as CIcon } from "./lib/icon";
 import { STYLE_PRESETS, applyStyle } from "./lib/styles";
 
 export interface QuickComposerRef {
@@ -34,6 +35,8 @@ export interface QuickComposerProps {
   /** 当前风格预设 id（P015-②） */
   style: string;
   onStyleChange: (style: string) => void;
+  /** P015-③：把当前输入扩写成完整提示词（返回新文本） */
+  onEnhance: (text: string) => Promise<string>;
   onCancel: () => void;
   onSubmit: (text: string) => void;
 }
@@ -46,10 +49,13 @@ export function QuickComposer({
   onChannelChange,
   style,
   onStyleChange,
+  onEnhance,
   onCancel,
   onSubmit,
 }: QuickComposerProps) {
   const [text, setText] = useState("");
+  const [enhancing, setEnhancing] = useState(false);
+  const [enhanceError, setEnhanceError] = useState("");
   const inputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -142,6 +148,32 @@ export function QuickComposer({
         <span className="hidden shrink-0 text-[11px] text-[var(--dim)] sm:inline">
           Enter 发送 · Esc 取消
         </span>
+        {/* P015-③：AI 帮写 —— 把一句话扩成完整提示词 */}
+        <button
+          type="button"
+          aria-label="帮我写提示词"
+          title="用 DeepSeek 把这句话扩成完整提示词"
+          disabled={!text.trim() || enhancing}
+          className="inline-flex h-8 shrink-0 items-center gap-1 rounded-full border border-white/20 px-2.5 text-[11.5px] text-[var(--dim)] transition hover:border-[var(--accent)] hover:text-[var(--text)] disabled:opacity-40"
+          style={{ minHeight: 0 }}
+          onClick={async () => {
+            const brief = text.trim();
+            if (!brief || enhancing) return;
+            setEnhancing(true);
+            setEnhanceError("");
+            try {
+              const better = await onEnhance(brief);
+              if (better) setText(better);
+            } catch (err) {
+              setEnhanceError(String((err as Error)?.message ?? err));
+            } finally {
+              setEnhancing(false);
+            }
+          }}
+        >
+          <CIcon name="sparkles" size={12} />
+          {enhancing ? "写…" : "帮我写"}
+        </button>
         <button
           type="button"
           aria-label="发送"
@@ -214,6 +246,9 @@ export function QuickComposer({
           </button>
         ))}
       </div>
+      {enhanceError && (
+        <p className="mt-1.5 pl-1 text-[11px] text-[#ff8a8a]">帮写失败：{enhanceError}</p>
+      )}
     </div>
   );
 }

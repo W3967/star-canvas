@@ -1087,6 +1087,12 @@ fn doubao_app_status(state: State<AppState>) -> serde_json::Value {
     doubao_app::probe(&doubao_app::DoubaoAppConfig::from_env(&state.db.data_dir))
 }
 
+/// P015-③：把一句话扩写成完整的绘图提示词（用 DeepSeek）。
+#[tauri::command]
+fn enhance_prompt(state: State<AppState>, brief: String) -> Result<String, String> {
+    chat::enhance_prompt(&state.db, &brief)
+}
+
 /// 生成 N 个测试节点，专门用于 P003 的 500 节点性能验收。
 #[tauri::command]
 fn bench_seed(state: State<AppState>, board_id: String, count: i64) -> Result<i64, String> {
@@ -1289,6 +1295,8 @@ pub fn run() {
             add_asset_to_board,
             // P014：豆包客户端通道
             doubao_app_status,
+            // P015-③：AI 帮写提示词
+            enhance_prompt,
         ])
         .run(tauri::generate_context!())
         .expect("星空画布启动失败");

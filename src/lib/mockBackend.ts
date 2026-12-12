@@ -380,6 +380,10 @@ const nextZ = (): number => Math.max(0, ...db.nodes.map((n) => n.z)) + 1;
 
 export function createMockApi(): StarCanvasApi {
   return {
+    // P015-③：mock 环境没有 DeepSeek，直接返回原文
+    async enhancePrompt(brief: string) {
+      return brief;
+    },
     async listBoards() {
       return [];
     },
