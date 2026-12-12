@@ -202,6 +202,7 @@ pub fn run_image_task(
                     prompt: prompt.clone(),
                     ratio: ratio.clone(),
                     ref_images: refs.clone(),
+                    count: task.count,
                 };
                 crate::doubao::generate(&db.data_dir, &config, &req)?
                     .into_iter()

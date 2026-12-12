@@ -41,8 +41,11 @@ impl DoubaoConfig {
 pub struct DoubaoRequest {
     pub prompt: String,
     pub ratio: String,
-    /// 参考图原始字节（模型支持 image 参数时用第一张，转 data URI）
+    /// 参考图原始字节。官方 `image` 参数接受 `string | string[]`，
+    /// 所以这里可以给多张（Seedream 5.0 系列标称 2–10 张，4.0 是 2–14）。
     pub ref_images: Vec<(String, Vec<u8>)>,
+    /// 一次想要几张（组图）。1 = 单张，走普通同步生图。
+    pub count: i64,
 }
 
 pub struct DoubaoImage {
@@ -77,11 +80,39 @@ pub fn generate(data_dir: &std::path::Path, config: &DoubaoConfig, req: &DoubaoR
         "watermark": false,
     });
 
-    // 参考图：Seedream 4.0+ 的 image 参数接受 URL 或 base64 data URI。
-    // 这里传 data URI（本地图没有公网地址）。
-    if let Some((_, bytes)) = req.ref_images.first() {
+    // 参考图：官方 `image` 参数接受 string | string[] ——
+    // 单张给字符串，多张给数组。这是 P013 之后对着官方文档改的：
+    // 之前只取 `ref_images.first()`，等于白白浪费了模型的参考图能力。
+    // 官方的档位（见 docs/P013 之后的记录）：5.0 pro/flash 多图生图 2–10 张，4.0 是 2–14。
+    // 取保守上限 10，多的截掉（截掉时在 stderr 说一声，不假装全用上了）。
+    const MAX_REFS: usize = 10;
+    let mut refs: Vec<Value> = Vec::new();
+    for (_, bytes) in req.ref_images.iter().take(MAX_REFS) {
         let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
-        body["image"] = json!(format!("data:image/png;base64,{b64}"));
+        refs.push(json!(format!("data:image/png;base64,{b64}")));
+    }
+    if req.ref_images.len() > MAX_REFS {
+        eprintln!(
+            "[doubao] 参考图 {} 张，只送前 {MAX_REFS} 张（模型上限）",
+            req.ref_images.len()
+        );
+    }
+    match refs.len() {
+        0 => {}
+        1 => body["image"] = refs[0].clone(),
+        _ => body["image"] = json!(refs),
+    }
+
+    // 组图（一次生成一组内容关联的图）。默认**关闭**：
+    // `sequential_image_generation` 不是每个模型/账号都接受，贸然开会把整单打成 400。
+    // 实测通过后用 STAR_CANVAS_ARK_SEQUENTIAL=1 打开。
+    let sequential_on = std::env::var("STAR_CANVAS_ARK_SEQUENTIAL")
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
+    if sequential_on && req.count > 1 {
+        body["sequential_image_generation"] = json!("auto");
+        body["sequential_image_generation_options"] =
+            json!({ "max_images": req.count.clamp(2, 14) });
     }
 
     let url = format!("{}/images/generations", config.base_url);
