@@ -4,20 +4,22 @@ dist-ssr
 *.local
 .DS_Store
 
-# Rust / Tauri 构建产物
+# Rust / Tauri 鏋勫缓浜х墿
 src-tauri/target
 src-tauri/gen/schemas
 
-# 素材由用户自选导入，不随包、不提交（HANDOFF 红线）
-public/preset-assets
+# 绱犳潗鐢辩敤鎴疯嚜閫夊鍏ワ紝涓嶉殢鍖呫€佷笉鎻愪氦锛圚ANDOFF 绾㈢嚎锛?public/preset-assets
 
-# 临时日志与测试产物
-*.log
+# 涓存椂鏃ュ織涓庢祴璇曚骇鐗?*.log
 *.err
 test-media/
 
-# 实测时备份的数据目录
+# 瀹炴祴鏃跺浠界殑鏁版嵁鐩綍
 _data-backup-*/
 
-# 图标源图要提交（icons/ 由它生成）
-!icon-source.png
+# 鍥炬爣婧愬浘瑕佹彁浜わ紙icons/ 鐢卞畠鐢熸垚锛?!icon-source.png
+
+# 打包临时目录（不提交产物）
+_portable_build/
+_portable_stage/
+_icon_unpack/

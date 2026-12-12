@@ -1,0 +1,27 @@
+
+running 22 tests
+test backup_roundtrip_is_lossless ... ok
+test board_create_read_delete_cascade ... ok
+test deepseek_chat_replies_on_the_requesting_board_only ... ok
+test deepseek_failure_writes_nothing_and_timeout_settles ... ok
+test deepseek_key_is_sealed_and_roundtrips ... ok
+test gc_keeps_blob_still_referenced_by_another_node ... ok
+test gc_trashes_media_on_delete_and_restores_on_undo ... ok
+test image_mode_does_not_call_deepseek ... ok
+test import_rejects_path_traversal ... ok
+test migration_creates_six_tables_with_expected_columns ... ok
+test multi_board_isolation_delete_guards_and_empty_title ... ok
+test preset_import_builds_fourteen_nodes_five_groups_and_lineage ... ok
+test preset_import_on_two_boards_keeps_each_copy ... ok
+test preset_import_prefers_assets_and_accepts_zip_root ... ok
+test preset_import_rejects_bad_archives_without_writing ... ok
+test preset_promote_failure_leaves_board_and_media_unchanged ... ok
+test preset_reimport_replaces_canvas_keeps_conversation_and_rejects_bad_zip ... ok
+test reopen_after_restart_keeps_data ... ok
+test restore_board_accepts_snapshot_without_board_id ... ok
+test rollback_dirs_kept_at_most_three ... ok
+test thumbnail_is_capped_and_decodable ... ok
+test trash_prune_removes_only_expired_files ... ok
+
+test result: ok. 22 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 26.05s
+
