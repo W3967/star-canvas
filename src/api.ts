@@ -351,6 +351,15 @@ export interface StarCanvasApi {
   retryTask(args: { boardId: string; taskId: string; wake: boolean }): Promise<{
     wakeState: WakeState;
   }>;
+
+  // --- P008：设置与用量 -----------------------------------------------------
+  getSettings(): Promise<AppSettings>;
+  saveSettings(settings: AppSettings): Promise<{ ok: true }>;
+  usageStats(days?: number): Promise<UsageStats>;
+  setDeepseekKey(key: string): Promise<{ ok: true }>;
+  deepseekKeyConfigured(): Promise<boolean>;
+  setArkKey(key: string): Promise<{ ok: true }>;
+  arkKeyConfigured(): Promise<boolean>;
 }
 
 /**
@@ -691,7 +700,74 @@ function createTauriApi(): StarCanvasApi {
         boardId: args.boardId,
       });
     },
+
+    // --- P008：设置与用量 ---------------------------------------------------
+
+    async getSettings() {
+      return invoke<AppSettings>("get_settings", {});
+    },
+
+    async saveSettings(settings: AppSettings) {
+      await invoke("save_settings", { settings });
+      return { ok: true as const };
+    },
+
+    async usageStats(days?: number) {
+      return invoke<UsageStats>("usage_stats", { days: days ?? 30 });
+    },
+
+    async setDeepseekKey(key: string) {
+      await invoke("set_deepseek_key", { key });
+      return { ok: true as const };
+    },
+
+    async deepseekKeyConfigured() {
+      return invoke<boolean>("deepseek_key_configured", {});
+    },
+
+    async setArkKey(key: string) {
+      await invoke("set_ark_key", { key });
+      return { ok: true as const };
+    },
+
+    async arkKeyConfigured() {
+      return invoke<boolean>("ark_key_configured", {});
+    },
   };
+}
+
+/** P008：设置在 settings.json 里，密钥不在这里。 */
+export interface AppSettings {
+  defaultChannel: string;
+  dailyBudget: number;
+}
+
+export interface UsageDay {
+  date: string;
+  tasks: number;
+  images: number;
+  completed: number;
+  failed: number;
+  cost: number;
+  providers: string[];
+}
+
+export interface UsageProvider {
+  provider: string;
+  tasks: number;
+  images: number;
+  cost: number;
+}
+
+export interface UsageStats {
+  days: UsageDay[];
+  byProvider: UsageProvider[];
+  totalTasks: number;
+  totalImages: number;
+  totalCost: number;
+  todayCost: number;
+  todayImages: number;
+  dailyBudget: number;
 }
 
 export const api: StarCanvasApi = createTauriApi();

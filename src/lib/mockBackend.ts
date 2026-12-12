@@ -817,6 +817,38 @@ export function createMockApi(): StarCanvasApi {
       // 那句同样不该兑现承诺，所以 P000 的 mock 不会让任务自己往前走。
       return { wakeState: "queued" as const };
     },
+
+    // --- P008：mock 只保证接口形状，不做真实统计 ---------------------------
+    async getSettings() {
+      return { defaultChannel: "comfy", dailyBudget: 5 };
+    },
+    async saveSettings() {
+      return { ok: true as const };
+    },
+    async usageStats() {
+      return {
+        days: [],
+        byProvider: [],
+        totalTasks: 0,
+        totalImages: 0,
+        totalCost: 0,
+        todayCost: 0,
+        todayImages: 0,
+        dailyBudget: 5,
+      };
+    },
+    async setDeepseekKey() {
+      return { ok: true as const };
+    },
+    async deepseekKeyConfigured() {
+      return false;
+    },
+    async setArkKey() {
+      return { ok: true as const };
+    },
+    async arkKeyConfigured() {
+      return false;
+    },
   };
 }
 
