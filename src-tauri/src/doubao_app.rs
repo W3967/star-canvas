@@ -454,6 +454,46 @@ fn compress_for_upload(bytes: &[u8], max_side: u32, max_bytes: usize) -> Result<
 
 // --- 一次生成 ---------------------------------------------------------------
 
+/// 输入框里已有几个附件（blob 缩略图）。用来做两件事：
+/// 生成前判断有没有残留、拖放后确认真的进去了。
+const SCRIPT_COUNT_BLOBS: &str =
+    "(() => [...document.querySelectorAll('img')]\
+       .filter((i) => String(i.src || '').startsWith('blob:')).length)()";
+
+fn count_blobs(cdp: &mut Cdp) -> usize {
+    cdp.eval(SCRIPT_COUNT_BLOBS)
+        .ok()
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0) as usize
+}
+
+/// 等聊天界面真的渲染出来（输入框在 + 页面加载完）。
+///
+/// 只等"端口通了"是不够的：客户端刚启动、或者刚刷新时，端口早就开了但界面还在白屏，
+/// 这时候去查输入框必然找不到。实测踩过 —— 客户端关着时发任务，3 秒就报"找不到输入框"。
+fn wait_editor_ready(cdp: &mut Cdp, s: &Selectors, timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    while Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(700));
+        let state = cdp
+            .eval("document.readyState")
+            .ok()
+            .and_then(|v| v.as_str().map(str::to_string))
+            .unwrap_or_default();
+        if state != "complete" {
+            continue;
+        }
+        if cdp
+            .eval(&script_editor_box(s))
+            .map(|v| v.is_array())
+            .unwrap_or(false)
+        {
+            return true;
+        }
+    }
+    false
+}
+
 /// 发一次提示词，等出图，下载下来。
 fn generate_once(
     cdp: &mut Cdp,
@@ -462,6 +502,30 @@ fn generate_once(
     ref_images: &[(String, Vec<u8>)],
 ) -> Result<Vec<DoubaoAppImage>, String> {
     let s = &config.selectors;
+
+    // 生成前把输入框清干净。
+    // 上一次超时/失败时附件会留在输入框里，如果不处理，它们会被当成这次的参考图一起发出去
+    // —— 生成的图跟着错，而且没人看得出为什么。
+    let stale = count_blobs(cdp);
+    if stale > 0 {
+        eprintln!("[doubao-app] 输入框里有 {stale} 个残留附件，先刷新页面清掉");
+        let _ = cdp.call("Page.enable", json!({}));
+        let _ = cdp.call("Page.reload", json!({}));
+        // 豆包是重应用，reload 之后要等它真的重新渲染出输入框再往下走。
+        // 只按固定次数等会踩坑：早先等 20 秒就往下走，结果页面还没画好，
+        // 直接报"找不到输入框"（自己把自己坑了一次）。
+        if !wait_editor_ready(cdp, s, Duration::from_secs(60)) {
+            return Err(
+                "刷新豆包页面后 60 秒没能恢复输入框。\
+                 请在豆包客户端里手动清掉输入框里的附件，再点一次生成"
+                    .into(),
+            );
+        }
+        // 刷新之后附件应该被清空了，再确认一次
+        if count_blobs(cdp) > 0 {
+            eprintln!("[doubao-app] 刷新后输入框里还有附件，继续（可能被带进这次生成）");
+        }
+    }
 
     let before_raw = cdp.eval(&script_list_imgs(s))?;
     let before: Vec<Value> = before_raw
@@ -520,6 +584,10 @@ fn generate_once(
     if !uploaded.is_empty() {
         let files: Vec<String> = uploaded.iter().map(|p| p.display().to_string()).collect();
         let want = files.len();
+        // 拖之前先数一下输入框里已有的附件。刚清过所以通常是 0，
+        // 但清空失败（比如 reload 没生效）时这里能把误判挡掉：
+        // 要求「已有 + 这次的」，而不是「总数 >= want」就算成功。
+        let baseline = count_blobs(cdp);
         let drag = json!({ "items": [], "files": files, "dragOperationsMask": 1 });
         for ty in ["dragEnter", "dragOver", "drop"] {
             let _ = cdp.call(
@@ -529,21 +597,14 @@ fn generate_once(
             std::thread::sleep(Duration::from_millis(600));
         }
 
-        // 等它们真的进了输入框（输入区出现 count 个 blob: 缩略图），最多等 30 秒。
+        // 等它们真的进了输入框，最多等 30 秒。
         // 这一步不能省：拖放是"发了命令就返回"，不确认的话后面发消息可能一张图都没带上。
         let deadline = Instant::now() + Duration::from_secs(30);
         let got: usize = loop {
             std::thread::sleep(Duration::from_millis(800));
-            let n = cdp
-                .eval(
-                    "(() => [...document.querySelectorAll('img')]\
-                       .filter((i) => String(i.src || '').startsWith('blob:')).length)()",
-                )
-                .ok()
-                .and_then(|v| v.as_u64())
-                .unwrap_or(0) as usize;
-            if n >= want || Instant::now() > deadline {
-                break n;
+            let n = count_blobs(cdp);
+            if n >= baseline + want || Instant::now() > deadline {
+                break n.saturating_sub(baseline);
             }
         };
         if got < want {
@@ -676,6 +737,14 @@ pub fn generate(
 ) -> Result<Vec<DoubaoAppImage>, String> {
     ensure_running(config)?;
     let mut cdp = Cdp::connect(config.port)?;
+    // 端口通了不等于界面好了：客户端刚被拉起来时会有一段白屏期，先等它渲染出输入框。
+    if !wait_editor_ready(&mut cdp, &config.selectors, Duration::from_secs(60)) {
+        return Err(
+            "豆包客户端连上了，但聊天界面一直没准备好（可能停在登录页或引导页）。\
+             请手动打开豆包进到对话界面再点一次生成"
+                .into(),
+        );
+    }
 
     let want = req.count.clamp(1, 8) as usize;
     let mut out: Vec<DoubaoAppImage> = Vec::new();
