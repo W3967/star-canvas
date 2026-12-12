@@ -1195,3 +1195,46 @@ pub fn blob_keys_in_use(
     }
     Ok(set)
 }
+
+// --- P007：生图任务 ---------------------------------------------------------
+
+const TASK_COLS: &str = "id, board_id, task_node_id, status, wake_state, media_type, ratio,
+    duration_tier, count, ref_node_ids, result_node_ids, error, created_at, updated_at";
+
+fn map_task(r: &rusqlite::Row<'_>) -> rusqlite::Result<GenTask> {
+    Ok(GenTask {
+        id: r.get(0)?,
+        board_id: r.get(1)?,
+        task_node_id: r.get(2)?,
+        status: r.get(3)?,
+        wake_state: r.get(4)?,
+        media_type: r.get(5)?,
+        ratio: r.get(6)?,
+        duration_tier: r.get(7)?,
+        count: r.get(8)?,
+        ref_node_ids: json_vec(&r.get::<_, String>(9)?),
+        result_node_ids: json_vec(&r.get::<_, String>(10)?),
+        error: r.get(11)?,
+        created_at: r.get(12)?,
+        updated_at: r.get(13)?,
+    })
+}
+
+pub fn get_task(conn: &Connection, task_id: &str) -> Result<Option<GenTask>, String> {
+    let sql = format!("SELECT {TASK_COLS} FROM tasks WHERE id=?1");
+    conn.query_row(&sql, params![task_id], |r| map_task(r))
+        .optional()
+        .map_err(|e| e.to_string())
+}
+
+/// 启动时捞回来要重跑的任务：pending 的，以及上次进程死掉时卡在 generating 的。
+pub fn list_tasks_needing_run(conn: &Connection) -> Result<Vec<GenTask>, String> {
+    let sql = format!(
+        "SELECT {TASK_COLS} FROM tasks
+         WHERE status IN ('pending','generating') AND media_type='image'
+         ORDER BY created_at ASC"
+    );
+    let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
+    let rows = stmt.query_map([], |r| map_task(r)).map_err(|e| e.to_string())?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+}

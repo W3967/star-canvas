@@ -7,10 +7,12 @@
 // 红线：Rust 侧永远不向外暴露 API Key；生成请求由 Rust 发（P007）。
 pub mod backup;
 pub mod chat;
+pub mod comfy;
 pub mod db;
 pub mod gc;
 pub mod media;
 pub mod preset;
+pub mod queue;
 pub mod secrets;
 
 use base64::Engine as _;
@@ -663,7 +665,7 @@ async fn send_message(
                 &chat::ChatConfig::from_env(),
             )
         } else {
-            enqueue_media_message(
+            let enqueued = enqueue_media_message(
                 &db,
                 &board_id,
                 &body,
@@ -672,7 +674,21 @@ async fn send_message(
                 &ratio,
                 count,
                 &duration_tier,
-            )
+            )?;
+            // P007：图片任务投进后台队列——先返回给前端（状态是 pending），
+            // 真正的生图在另一个 blocking 线程里跑，前端 4s 轮询看状态推进。
+            if mode == "image" {
+                if let Some(task_id) = enqueued.get("taskId").and_then(|v| v.as_str()) {
+                    let task_id = task_id.to_string();
+                    let db_task = db.clone();
+                    tauri::async_runtime::spawn_blocking(move || {
+                        if let Err(err) = crate::queue::run_image_task(&db_task, &task_id) {
+                            eprintln!("[queue] 任务 {task_id} 执行失败: {err}");
+                        }
+                    });
+                }
+            }
+            Ok(enqueued)
         }
     })
     .await
@@ -776,7 +792,11 @@ pub fn enqueue_media_message(
         db::create_edge(&conn, board_id, from, &task_node_id, "参考")?;
     }
     db::touch_board(&conn, board_id, now)?;
-    Ok(serde_json::json!({ "taskNodeId": task_node_id, "wakeState": "queued" }))
+    Ok(serde_json::json!({
+        "taskNodeId": task_node_id,
+        "taskId": task_id,
+        "wakeState": "queued"
+    }))
 }
 
 fn touch_task(
@@ -946,6 +966,15 @@ pub fn run() {
             if pruned > 0 {
                 eprintln!("[gc] 回收站清理 {pruned} 个过期文件");
             }
+            // P007：把上次没跑完的生图任务重新排上（进程死掉时卡在 generating 的也重跑）
+            let db_resume = database.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                match crate::queue::resume_pending(&db_resume) {
+                    Ok(n) if n > 0 => eprintln!("[queue] 恢复 {n} 个未完成的任务"),
+                    Err(err) => eprintln!("[queue] 恢复任务失败: {err}"),
+                    _ => {}
+                }
+            });
             app.manage(AppState { db: database });
 
             let show_item = MenuItem::with_id(app, "show", "显示主窗口", true, None::<&str>)?;
