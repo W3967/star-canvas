@@ -112,6 +112,13 @@ CREATE TABLE messages (
 );
 CREATE INDEX idx_messages_board ON messages(board_id);
 "#,
+    // ---- v2：生图通道标识 + 费用记录（P007）----
+    r#"
+ALTER TABLE tasks ADD COLUMN provider TEXT;
+ALTER TABLE tasks ADD COLUMN estimated_cost REAL;
+ALTER TABLE tasks ADD COLUMN actual_cost REAL;
+ALTER TABLE tasks ADD COLUMN confirmed INTEGER NOT NULL DEFAULT 0;
+"#,
 ];
 
 /// 连接包在 Arc 里，命令可以把它交给工作线程，不必占着主线程。
@@ -334,6 +341,9 @@ pub struct GenTask {
     pub ref_node_ids: Vec<String>,
     pub result_node_ids: Vec<String>,
     pub error: Option<String>,
+    /// 生图通道：comfy / dashscope；P007B 起还有 doubao / gemini
+    #[serde(default)]
+    pub provider: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -671,15 +681,15 @@ pub fn upsert_group(conn: &Connection, g: &CanvasGroup) -> Result<(), String> {
 pub fn upsert_task(conn: &Connection, t: &GenTask) -> Result<(), String> {
     conn.execute(
         "INSERT INTO tasks (id, board_id, task_node_id, status, wake_state, media_type,
-            ratio, duration_tier, count, ref_node_ids, result_node_ids, error, created_at, updated_at)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)
+            ratio, duration_tier, count, ref_node_ids, result_node_ids, error, created_at, updated_at, provider)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)
          ON CONFLICT(id) DO UPDATE SET status=excluded.status, wake_state=excluded.wake_state,
             task_node_id=excluded.task_node_id, result_node_ids=excluded.result_node_ids,
-            error=excluded.error, updated_at=excluded.updated_at",
+            error=excluded.error, updated_at=excluded.updated_at, provider=excluded.provider",
         params![
             t.id, t.board_id, t.task_node_id, t.status, t.wake_state, t.media_type,
             t.ratio, t.duration_tier, t.count, enc(&t.ref_node_ids),
-            enc(&t.result_node_ids), t.error, t.created_at, t.updated_at
+            enc(&t.result_node_ids), t.error, t.created_at, t.updated_at, t.provider
         ],
     )
     .map_err(|e| format!("写任务失败: {e}"))?;
@@ -1112,7 +1122,7 @@ pub fn get_conversation(conn: &Connection, board_id: &str) -> Result<(Vec<ChatMe
     let mut tstmt = conn
         .prepare(
             "SELECT id, board_id, task_node_id, status, wake_state, media_type, ratio,
-                    duration_tier, count, ref_node_ids, result_node_ids, error, created_at, updated_at
+                    duration_tier, count, ref_node_ids, result_node_ids, error, created_at, updated_at, provider
              FROM tasks WHERE board_id=?1 ORDER BY created_at ASC",
         )
         .map_err(|e| e.to_string())?;
@@ -1133,6 +1143,7 @@ pub fn get_conversation(conn: &Connection, board_id: &str) -> Result<(Vec<ChatMe
                 error: r.get(11)?,
                 created_at: r.get(12)?,
                 updated_at: r.get(13)?,
+                provider: r.get(14)?,
             })
         })
         .map_err(|e| e.to_string())?
@@ -1199,7 +1210,7 @@ pub fn blob_keys_in_use(
 // --- P007：生图任务 ---------------------------------------------------------
 
 const TASK_COLS: &str = "id, board_id, task_node_id, status, wake_state, media_type, ratio,
-    duration_tier, count, ref_node_ids, result_node_ids, error, created_at, updated_at";
+    duration_tier, count, ref_node_ids, result_node_ids, error, created_at, updated_at, provider";
 
 fn map_task(r: &rusqlite::Row<'_>) -> rusqlite::Result<GenTask> {
     Ok(GenTask {
@@ -1217,6 +1228,7 @@ fn map_task(r: &rusqlite::Row<'_>) -> rusqlite::Result<GenTask> {
         error: r.get(11)?,
         created_at: r.get(12)?,
         updated_at: r.get(13)?,
+        provider: r.get(14)?,
     })
 }
 

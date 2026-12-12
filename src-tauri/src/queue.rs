@@ -136,7 +136,16 @@ pub fn run_image_task(db: &Db, task_id: &str) -> Result<(), String> {
             ref_images: refs,
             seed: (now_ms() % 1_000_000) as i64,
         };
-        let images = comfy::generate(&config, &req)?;
+        // 通道分派：现在只有 comfy。dashscope 在下一段接，doubao/gemini 在 P007B。
+        let provider = task.provider.as_deref().unwrap_or("comfy");
+        let images = match provider {
+            "comfy" => comfy::generate(&config, &req)?,
+            other => {
+                return Err(format!(
+                    "生图通道 {other} 还没接上（当前只有 comfy / 本机 ComfyUI）"
+                ))
+            }
+        };
         Ok(images
             .into_iter()
             .map(|img| (img.bytes, img.mime))
