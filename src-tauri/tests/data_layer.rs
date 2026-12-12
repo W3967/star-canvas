@@ -1550,6 +1550,7 @@ fn image_mode_does_not_call_deepseek() {
         "1:1",
         1,
         "medium",
+        None,
     )
     .unwrap();
     assert_eq!(result["wakeState"], "queued");
@@ -1560,4 +1561,5 @@ fn image_mode_does_not_call_deepseek() {
     assert_eq!(tasks.len(), 1);
     assert_eq!(tasks[0].status, "pending");
     assert_eq!(tasks[0].wake_state, "queued");
+    assert_eq!(tasks[0].provider.as_deref(), Some("comfy"), "不传通道时默认本机 ComfyUI");
 }
