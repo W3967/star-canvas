@@ -26,6 +26,7 @@ Windows 桌面 App（Tauri 2 + React + SQLite）。界面与「Muse 空间版」
 | P009 | 画布 MCP server：让豆包/Antigravity/Claude 直接读写画布（[记录](docs/P009-画布MCP记录.md)） | ✅ 已验收 |
 | P009b | MCP 加图片节点 `add_image_node`（[交接](docs/交接-豆包-MCP图片节点.md) / [实现说明](docs/P009b-交接-豆包实现说明.md)） | ✅ 已验收 |
 | P009c | 下载原图改用系统保存框 | ✅ 已验收 |
+| P012a | 左侧边栏（240px，默认展开、可收起、状态存 `settings.json`）+ 删掉顶部栏，元素全部搬进侧边栏（[记录](docs/P012a-侧边栏记录.md) / [技术卡](docs/P012-侧边栏与资产库技术卡.md)） | ⏳ 待验收 |
 
 > 全部技术卡的验收明细见 [P005-P009-验收清单.md](docs/P005-P009-验收清单.md)
 > （2026-12-12 逐卡人工验收，全部通过）。Windows 实测数据见 [Windows实测-2026-12-12.md](docs/Windows实测-2026-12-12.md)。

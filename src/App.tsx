@@ -28,9 +28,17 @@ useQueryClient,
 // Tauri 版换成下面的本地等价实现，导出名与形状保持一致。
 import { OneScreen, bytesToBase64 } from "./lib/compat";
 import { FIELDS } from "./lib/fields";
-import { api, type ApiResponse, type BoardMeta, type Snapshot } from "./api";
+import { Icon } from "./lib/icon";
+import {
+  api,
+  type ApiResponse,
+  type AppSettings,
+  type BoardMeta,
+  type Snapshot,
+} from "./api";
 import { PRESET_ASSETS } from "./presets";
 import { SettingsPanel } from "./SettingsPanel";
+import { Sidebar } from "./Sidebar";
 import { save } from "@tauri-apps/plugin-dialog";
 import {
   ChatDrawer,
@@ -233,95 +241,6 @@ function snapshotOf(data: Board): Snapshot {
     edges: data.edges.map((e) => ({ ...e })),
     groups: data.groups.map((g) => ({ ...g })),
   };
-}
-
-// --- icons (hand-drawn stroke set, no dependency) --------------------------
-
-const ICON_PATHS: Record<string, string[]> = {
-  plus: ["M12 5v14", "M5 12h14"],
-  minus: ["M5 12h14"],
-  x: ["M18 6 6 18", "M6 6l12 12"],
-  download: ["M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4", "M7 10l5 5 5-5", "M12 15V3"],
-  trash: [
-    "M3 6h18",
-    "M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2",
-    "M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6",
-  ],
-  pencil: ["M17 3a2.85 2.85 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"],
-  eye: ["M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"],
-  maximize: [
-    "M8 3H5a2 2 0 0 0-2 2v3",
-    "M16 3h3a2 2 0 0 1 2 2v3",
-    "M8 21H5a2 2 0 0 1-2-2v-3",
-    "M16 21h3a2 2 0 0 0 2-2v-3",
-  ],
-  image: ["M21 15l-5-5L5 21"],
-  type: ["M4 7V4h16v3", "M9 20h6", "M12 4v16"],
-  help: ["M9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3", "M12 17h.01"],
-  check: ["M20 6 9 17l-5-5"],
-  star: ["M12 3l1.9 5.7 5.6 1.3-5.6 1.9L12 17.5l-1.9-5.6L4.5 10l5.6-1.3Z"],
-  cursor: ["M4 3l7.5 18 2.4-7.4L21 11z"],
-  hand: [
-    "M8 12V5.5a1.5 1.5 0 0 1 3 0V11m0-6.5v-1a1.5 1.5 0 0 1 3 0V11m0-6.5a1.5 1.5 0 0 1 3 0V12m0-5.5a1.5 1.5 0 0 1 3 0v7a7 7 0 0 1-7 7h-1.6a7 7 0 0 1-5.9-3.2L3.6 14a1.6 1.6 0 0 1 2.6-1.8L8 14",
-  ],
-  layout: [
-    "M4 4h7v16H4z",
-    "M14 4h6v7h-6z",
-    "M14 14h6v6h-6z",
-  ],
-  map: ["M9 4 3 6v14l6-2 6 2 6-2V4l-6 2-6-2z", "M9 4v14", "M15 6v14"],
-  search: ["M11 5a6 6 0 1 0 0 12 6 6 0 0 0 0-12z", "M20 20l-3.8-3.8"],
-  magnet: ["M6 3v8a6 6 0 0 0 12 0V3", "M6 3h4v5H6z", "M14 3h4v5h-4z"],
-  keyboard: [
-    "M3 7h18v10H3z",
-    "M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10",
-  ],
-  copy: ["M9 9h11v11H9z", "M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"],
-  layers: ["M12 3l9 5-9 5-9-5z", "M3 13l9 5 9-5"],
-  group: ["M4 4h16v16H4z", "M4 9h16"],
-  lock: ["M6 11h12v10H6z", "M9 11V7a3 3 0 0 1 6 0v4"],
-  unlock: ["M6 11h12v10H6z", "M9 11V7a3 3 0 0 1 5.8-1"],
-  pin: ["M12 21s-6-5.5-6-10a6 6 0 0 1 12 0c0 4.5-6 10-6 10z"],
-  undo: ["M8 5 4 9l4 4", "M4 9h10a6 6 0 0 1 0 12h-3"],
-  redo: ["M16 5l4 4-4 4", "M20 9H10a6 6 0 0 0 0 12h3"],
-  upload: ["M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4", "M17 8l-5-5-5 5", "M12 3v12"],
-  ungroup: ["M4 4h16v16H4z", "M9 4v16", "M15 4v16"],
-  chat: ["M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"],
-  film: ["M4 4h16v16H4z", "M4 9h16", "M4 15h16", "M9 4v16", "M15 4v16"],
-  play: ["M6 4l14 8-14 8z"],
-  pause: ["M7 4h4v16H7z", "M13 4h4v16h-4z"],
-  check2: ["M20 6 9 17l-5-5"],
-};
-
-function Icon({ name, size = 18 }: { name: string; size?: number }) {
-  const paths = ICON_PATHS[name] ?? [];
-  return (
-    <svg
-      width={size}
-      height={size}
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth={2}
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-      className="shrink-0"
-    >
-      {name === "eye" && <circle cx="12" cy="12" r="3" />}
-      {name === "image" && (
-        <>
-          <rect x="3" y="3" width="18" height="18" rx="2" />
-          <circle cx="9" cy="9" r="2" />
-        </>
-      )}
-      {name === "help" && <circle cx="12" cy="12" r="10" />}
-      {name === "pin" && <circle cx="12" cy="11" r="2.4" />}
-      {paths.map((d) => (
-        <path key={d} d={d} />
-      ))}
-    </svg>
-  );
 }
 
 // --- node rendering ---------------------------------------------------------
@@ -1393,7 +1312,7 @@ export function App() {
   const [checklistOpen, setChecklistOpen] = useState(false);
   // P008：设置/用量弹层
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [boardMenuOpen, setBoardMenuOpen] = useState(false);
+  // P012a：左侧边栏展开/收起。状态存 settings.json（老配置没有这个键时读到「展开」）。
   const [boardDialog, setBoardDialog] = useState<
     | { mode: "create" }
     | { mode: "rename"; boardId: string; title: string }
@@ -1408,6 +1327,36 @@ export function App() {
     window.clearTimeout(noticeTimer.current);
     noticeTimer.current = window.setTimeout(() => setNotice(null), 3800);
   }, []);
+
+  // P012a：侧边栏展开/收起。以 settings.json 为准；用户在这一程手动切过之后以本地为准。
+  // 不用「恢复一次」的 effect：那是副作用时序问题（StrictMode 下更难对），
+  // 直接派生更稳 —— 设置还没到就先按默认展开渲染，到了自动跟上。
+  const settingsQuery = useQuery({
+    queryKey: ["settings"],
+    queryFn: () => api.getSettings(),
+  });
+  const [sidebarOverride, setSidebarOverride] = useState<boolean | null>(null);
+  const sidebarCollapsed = sidebarOverride ?? settingsQuery.data?.sidebarCollapsed ?? false;
+
+  const toggleSidebar = useCallback(() => {
+    const next = !(sidebarOverride ?? settingsQuery.data?.sidebarCollapsed ?? false);
+    setSidebarOverride(next);
+    void (async () => {
+      try {
+        const base =
+          queryClient.getQueryData<AppSettings>(["settings"]) ?? (await api.getSettings());
+        const saved: AppSettings = { ...base, sidebarCollapsed: next };
+        await api.saveSettings(saved);
+        queryClient.setQueryData<AppSettings>(["settings"], saved);
+      } catch (error) {
+        // 存不上不影响用：这一程仍然按新状态显示，只是下次启动回到旧值。
+        showNotice(
+          `侧边栏状态没存上:${error instanceof Error ? error.message : String(error)}`,
+          "error",
+        );
+      }
+    })();
+  }, [sidebarOverride, settingsQuery.data, queryClient, showNotice]);
 
   // --- derived board state ---------------------------------------------------
   const nodes = useMemo<CanvasNode[]>(() => {
@@ -3524,8 +3473,6 @@ export function App() {
     }
   };
 
-  const headerButton =
-    "inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-1.5 text-sm transition-colors sm:px-3";
   const toolbarButton =
     "inline-flex min-h-9 items-center gap-1.5 rounded-full px-3 py-1.5 text-sm text-[var(--text)] transition-colors hover:bg-white/10 active:bg-white/15";
   const menuItem =
@@ -3694,7 +3641,6 @@ export function App() {
   const switchBoard = (nextId: string) => {
     const current = boardIdRef.current;
     if (!nextId || nextId === current) {
-      setBoardMenuOpen(false);
       return;
     }
     if (editor && !editor.title.trim()) {
@@ -3707,7 +3653,6 @@ export function App() {
     resetTransientBoardUi();
     localStorage.setItem(ACTIVE_BOARD_KEY, nextId);
     setActiveBoardId(nextId);
-    setBoardMenuOpen(false);
     setHistVersion((v) => v + 1);
   };
 
@@ -3813,188 +3758,46 @@ export function App() {
           "radial-gradient(120% 90% at 50% 0%, #101c3d 0%, #0a1226 55%, #060c1d 100%)",
       }}
     >
-      {/* header */}
-      <header className="flex items-center gap-1.5 px-3 pb-2 pt-3 sm:gap-2 sm:px-4">
-        <span className="hidden text-[var(--accent)] sm:inline">
-          <Icon name="star" size={19} />
-        </span>
-        <div className="relative min-w-0 flex-1">
-          <button
-            type="button"
-            aria-haspopup="listbox"
-            aria-expanded={boardMenuOpen}
-            aria-label="画布列表"
-            className="flex max-w-full items-center gap-1 truncate text-left text-[15px] font-semibold leading-tight sm:text-[17px]"
-            style={{
-              fontFamily: "var(--font-display)",
-              letterSpacing: "0.04em",
-              minHeight: 0,
-              background: "transparent",
-              color: "inherit",
-            }}
-            onClick={() => setBoardMenuOpen((open) => !open)}
-          >
-            <span className="truncate">{activeTitle}</span>
-            <span aria-hidden="true" className="shrink-0 text-[12px] text-[var(--dim)]">
-              ▾
-            </span>
-          </button>
-          <div className="truncate text-[11px] text-[var(--dim)] sm:text-xs">
-            {boardReady ? (
-              <>
-                {`${nodes.length} 节点 · ${edges.length} 连线${groups.length > 0 ? ` · ${groups.length} 分组` : ""}`}
-                <span className="hidden min-[480px]:inline">
-                  {` · ${mutating || uploading > 0 ? "保存中…" : "自动保存"}`}
-                </span>
-              </>
-            ) : (
-              "正在展开画布…"
-            )}
-          </div>
-          {boardMenuOpen && (
-            <div
-              className="absolute left-0 top-full z-50 mt-1 w-72 max-w-[80vw] rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-2 shadow-2xl"
-              role="listbox"
-              aria-label="画布"
-            >
-              {boardList.map((item) => {
-                const current = item.id === activeBoardId;
-                const onlyOne = boardList.length <= 1;
-                return (
-                  <div
-                    key={item.id}
-                    className="flex items-center gap-1 rounded-xl px-2 py-1.5"
-                    style={current ? { background: "rgba(242,197,114,0.12)" } : undefined}
-                  >
-                    <button
-                      type="button"
-                      role="option"
-                      aria-selected={current}
-                      className="min-w-0 flex-1 truncate rounded-lg px-1 py-1 text-left text-sm"
-                      style={{ minHeight: 0, color: current ? "var(--accent)" : "var(--text)" }}
-                      onClick={() => switchBoard(item.id)}
-                    >
-                      {current ? "● " : ""}
-                      {item.title}
-                    </button>
-                    <button
-                      type="button"
-                      className="rounded-full px-2 py-1 text-[12px] text-[var(--dim)]"
-                      style={{ minHeight: 0 }}
-                      onClick={() => {
-                        setBoardName(item.title);
-                        setBoardDialog({ mode: "rename", boardId: item.id, title: item.title });
-                        setBoardMenuOpen(false);
-                      }}
-                    >
-                      改名
-                    </button>
-                    <button
-                      type="button"
-                      disabled={onlyOne}
-                      title={onlyOne ? "至少保留一张画布" : `删除「${item.title}」`}
-                      className="rounded-full px-2 py-1 text-[12px] text-[var(--dim)] disabled:opacity-40"
-                      style={{ minHeight: 0 }}
-                      onClick={() => {
-                        if (onlyOne) return;
-                        setBoardDialog({ mode: "delete", boardId: item.id, title: item.title });
-                        setBoardMenuOpen(false);
-                      }}
-                    >
-                      删除
-                    </button>
-                  </div>
-                );
-              })}
-              <button
-                type="button"
-                className="mt-1 w-full rounded-xl px-3 py-2 text-left text-sm"
-                style={{ color: "var(--accent)", minHeight: 0 }}
-                onClick={() => {
-                  setBoardName("");
-                  setBoardDialog({ mode: "create" });
-                  setBoardMenuOpen(false);
-                }}
-              >
-                新建画布
-              </button>
-            </div>
-          )}
-        </div>
-        <button
-          type="button"
-          aria-label="撤销"
-          title="撤销 (Ctrl+Z)"
-          disabled={!canUndo}
-          className={`${headerButton} border border-[var(--border)] bg-[var(--surface)]/80 px-2.5 hover:bg-[var(--surface-raised)] disabled:opacity-40`}
-          onClick={undo}
-        >
-          <Icon name="undo" size={16} />
-        </button>
-        <button
-          type="button"
-          aria-label="重做"
-          title="重做 (Ctrl+Shift+Z)"
-          disabled={!canRedo}
-          className={`${headerButton} border border-[var(--border)] bg-[var(--surface)]/80 px-2.5 hover:bg-[var(--surface-raised)] disabled:opacity-40`}
-          onClick={redo}
-        >
-          <Icon name="redo" size={16} />
-        </button>
-        <button
-          type="button"
-          aria-label={liveTaskCount > 0 ? `和未晞对话,${liveTaskCount} 个任务进行中` : "和未晞对话"}
-          aria-pressed={chatOpen}
-          title="和未晞对话、生成图片或视频 (C)"
-          className={`${headerButton} relative font-medium`}
-          style={
-            chatOpen
-              ? { background: "var(--accent)", color: "var(--on-accent)" }
-              : {
-                  border: "1px solid rgba(242,197,114,0.55)",
-                  background: "rgba(242,197,114,0.12)",
-                  color: "var(--accent)",
-                }
-          }
-          onClick={() => setChatOpen((v) => !v)}
-        >
-          <Icon name="chat" size={16} />
-          <span className="hidden min-[420px]:inline">和未晞对话</span>
-          <span className="min-[420px]:hidden">对话</span>
-          {liveTaskCount > 0 && (
-            <span
-              className="absolute -right-1.5 -top-1.5 flex h-5 min-w-5 items-center justify-center rounded-full px-1 text-[11px] font-bold leading-none"
-              style={{ background: "#b39df2", color: "#0a1226" }}
-              aria-hidden="true"
-            >
-              {liveTaskCount}
-            </span>
-          )}
-        </button>
-        <button
-          type="button"
-          aria-label="设置"
-          title="通道、密钥与用量统计"
-          className={headerButton}
-          onClick={() => setSettingsOpen(true)}
-        >
-          设置
-        </button>
-        <button
-          type="button"
-          aria-label="整理画布"
-          title="按左输入右结果分层排布,可撤销"
-          className={`${headerButton} font-medium`}
-          style={{ background: "var(--accent)", color: "var(--on-accent)" }}
-          onClick={arrangeBoard}
-        >
-          <Icon name="layout" size={16} />
-          整理画布
-        </button>
-      </header>
+      {/* P012a：顶部栏已删除，元素按技术卡 3.3 搬迁表全部搬进左侧边栏 */}
+      <div className="flex min-h-0 flex-1">
+        <Sidebar
+          collapsed={sidebarCollapsed}
+          onToggle={toggleSidebar}
+          boards={boardList}
+          activeBoardId={activeBoardId}
+          activeTitle={activeTitle}
+          stats={{
+            nodes: nodes.length,
+            edges: edges.length,
+            groups: groups.length,
+            boardReady,
+            saving: mutating || uploading > 0,
+          }}
+          onSwitchBoard={switchBoard}
+          onCreateBoard={() => {
+            setBoardName("");
+            setBoardDialog({ mode: "create" });
+          }}
+          onRenameBoard={(item) => {
+            setBoardName(item.title);
+            setBoardDialog({ mode: "rename", boardId: item.id, title: item.title });
+          }}
+          onDeleteBoard={(item) => {
+            setBoardDialog({ mode: "delete", boardId: item.id, title: item.title });
+          }}
+          canUndo={canUndo}
+          canRedo={canRedo}
+          onUndo={undo}
+          onRedo={redo}
+          chatOpen={chatOpen}
+          liveTaskCount={liveTaskCount}
+          onToggleChat={() => setChatOpen((v) => !v)}
+          onArrange={arrangeBoard}
+          onOpenSettings={() => setSettingsOpen(true)}
+        />
 
-      {/* canvas */}
-      <OneScreen.Fill className="relative">
+        {/* canvas */}
+        <OneScreen.Fill className="relative min-w-0">
         <div
           ref={containerRef}
           className="absolute inset-0 overflow-hidden"
@@ -4344,6 +4147,21 @@ export function App() {
             />
           )}
 
+          {/* P012a：侧边栏收起后的恢复入口。展开状态由侧边栏自己的 « 负责。 */}
+          {sidebarCollapsed && (
+            <button
+              type="button"
+              data-canvas-ui
+              aria-label="展开侧边栏"
+              title="展开侧边栏"
+              className="canvas-fade-in absolute left-2 top-2 z-40 flex h-8 w-8 items-center justify-center rounded-full border border-[var(--border)] shadow-2xl backdrop-blur sm:left-3"
+              style={{ background: "rgba(16,26,52,0.92)", color: "var(--text)", minHeight: 0 }}
+              onClick={toggleSidebar}
+            >
+              <Icon name="chevron-right" size={16} />
+            </button>
+          )}
+
           {/* left tool rail */}
           <div
             data-canvas-ui
@@ -4612,7 +4430,7 @@ export function App() {
 
           {hintVisible && boardReady && !boardEmpty && selectedIds.length === 0 && (
             <div className="pointer-events-none absolute bottom-[68px] left-1/2 z-20 w-max max-w-[88%] -translate-x-1/2 rounded-2xl border border-[var(--border)] bg-[rgba(10,18,38,0.85)] px-4 py-2 text-center text-xs leading-relaxed text-[var(--dim)] backdrop-blur sm:bottom-3 sm:rounded-full">
-              左侧 + 添加 · 双击空白新建 · 选中节点点右侧 + 续创 · 右上角和未晞对话生成图/视频
+              左侧 + 添加 · 双击空白新建 · 选中节点点右侧 + 续创 · 左边栏和未晞对话生成图/视频
             </div>
           )}
 
@@ -5250,7 +5068,8 @@ export function App() {
             </div>
           )}
         </div>
-      </OneScreen.Fill>
+        </OneScreen.Fill>
+      </div>
 
       <input
         ref={fileInputRef}
@@ -5731,7 +5550,7 @@ export function App() {
                 <span style={{ color: STATUS_META.final.color }}>定稿</span>、
                 <span style={{ color: STATUS_META.discarded.color }}>废图</span>
                 ;废图只灰掉,不删除,免得重蹈覆辙。</li>
-              <li><b className="text-[var(--text)]">和未晞对话生成</b>:点右上角「和未晞对话」(或按 C)打开抽屉,直接聊天,或选图片/视频、比例、数量/时长发任务;输入 @ 引用画布节点当参考,也可一键引用当前选中节点。发送后任务节点先落在画布右侧并连好血缘线,未晞生成完结果自动取代它落位,回复附缩略图点按定位。任务可取消,失败可重试,重试另落新节点不覆盖旧结果。</li>
+              <li><b className="text-[var(--text)]">和未晞对话生成</b>:点左边栏「和未晞对话」(或按 C)打开抽屉,直接聊天,或选图片/视频、比例、数量/时长发任务;输入 @ 引用画布节点当参考,也可一键引用当前选中节点。发送后任务节点先落在画布右侧并连好血缘线,未晞生成完结果自动取代它落位,回复附缩略图点按定位。任务可取消,失败可重试,重试另落新节点不覆盖旧结果。</li>
               <li><b className="text-[var(--text)]">视频节点</b>:上传/拖放视频文件即可成节点,画布上点播放键预览,双击全屏播放,可下载原文件;与图片一样连线、分组、堆叠、标状态。</li>
               <li><b className="text-[var(--text)]">一致性清单</b>:生成结果节点选中后点底部「一致性清单」,对着 S1 逐项核银白渐变紫发、星芒瞳、M 四处、腰封无字等八项,通过/不通过/不适用,全过再标定稿;面板里也能看到完整提示词、引用节点与生成时间。</li>
               <li><b className="text-[var(--text)]">按画布来</b>:任务若一直待处理,回聊天跟我说「按画布来」,我会读取队列生成写回,和画布内发送走同一条路。</li>

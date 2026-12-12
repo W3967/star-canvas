@@ -820,7 +820,7 @@ export function createMockApi(): StarCanvasApi {
 
     // --- P008：mock 只保证接口形状，不做真实统计 ---------------------------
     async getSettings() {
-      return { defaultChannel: "comfy", dailyBudget: 5 };
+      return { defaultChannel: "comfy", dailyBudget: 5, sidebarCollapsed: false };
     },
     async saveSettings() {
       return { ok: true as const };

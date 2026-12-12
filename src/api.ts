@@ -748,6 +748,8 @@ function createTauriApi(): StarCanvasApi {
 export interface AppSettings {
   defaultChannel: string;
   dailyBudget: number;
+  /** P012a：左侧边栏是否收起。false = 展开（默认）。 */
+  sidebarCollapsed: boolean;
 }
 
 export interface UsageDay {

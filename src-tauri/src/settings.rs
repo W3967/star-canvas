@@ -16,6 +16,10 @@ pub struct Settings {
     /// 单日费用阈值（元）。云通道超过要先确认。
     #[serde(default = "default_budget")]
     pub daily_budget: f64,
+    /// P012a：左侧边栏是否收起。false = 展开（默认），与 TapNow 一致。
+    /// 老版本 settings.json 没有这个键也能读，读到当 false。
+    #[serde(default)]
+    pub sidebar_collapsed: bool,
 }
 
 fn default_channel() -> String {
@@ -31,6 +35,7 @@ impl Default for Settings {
         Self {
             default_channel: default_channel(),
             daily_budget: default_budget(),
+            sidebar_collapsed: false,
         }
     }
 }

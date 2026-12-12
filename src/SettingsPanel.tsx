@@ -72,6 +72,7 @@ export function SettingsPanel({
       const base: AppSettings = settingsQuery.data ?? {
         defaultChannel: "comfy",
         dailyBudget: 5,
+        sidebarCollapsed: false,
       };
       return api.saveSettings({ ...base, ...patch });
     },
