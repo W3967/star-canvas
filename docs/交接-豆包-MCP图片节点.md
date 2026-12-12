@@ -2,7 +2,7 @@
 
 > 交接对象：接手实现的 AI（豆包 / 其他）
 > 交接人：DeepSeek，2026-12-12
-> 仓库：https://github.com/W3967/star-canvas（公开，分支 `main`）
+> 仓库：https://github.com/W3967/Ranmiki-canvas（公开，分支 `main`）
 > 本地：`D:\star-canvas`
 
 ---

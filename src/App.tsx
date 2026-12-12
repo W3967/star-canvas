@@ -1974,15 +1974,16 @@ export function App() {
       const cx = event.clientX - rect.left;
       const cy = event.clientY - rect.top;
       const unit = event.deltaMode === 1 ? 33 : 1;
-      if (event.ctrlKey || event.metaKey) {
-        const factor = Math.exp(-event.deltaY * unit * 0.0016);
-        setVp((prev) => zoomAt(prev, cx, cy, prev.scale * factor));
-      } else {
+      // P011：滚轮直接缩放（原来滚轮是平移）。
+      // 按住 Shift 保留横向平移，照顾触控板/横向滚轮的习惯。
+      if (event.shiftKey && !event.ctrlKey && !event.metaKey) {
         setVp((prev) => ({
           ...prev,
-          x: prev.x - event.deltaX * unit,
-          y: prev.y - event.deltaY * unit,
+          x: prev.x - event.deltaY * unit,
         }));
+      } else {
+        const factor = Math.exp(-event.deltaY * unit * 0.0016);
+        setVp((prev) => zoomAt(prev, cx, cy, prev.scale * factor));
       }
       setHintVisible(false);
     };
@@ -5722,7 +5723,7 @@ export function App() {
               <li><b className="text-[var(--text)]">多选</b>:选择工具下在空白处拖出选框,或 Shift 点选;选区上方工具栏可分组、堆叠、复制、批量下载原图、删除。手机上切到选择工具框选,长按代替右键。</li>
               <li><b className="text-[var(--text)]">分组与堆叠</b>:分组框拖标题栏整组移动,双击标题改名,框上按钮解散;堆叠把多张收成一叠,点角标展开画廊,可取消堆叠重新铺开。</li>
               <li><b className="text-[var(--text)]">节点操作</b>:悬停或选中节点有快捷工具栏(下载原图、全屏、复制、删除);右键/长按菜单还能标状态、锁定防误删、打颜色 Pin。拖节点右侧金色圆点到另一个节点手动连线。</li>
-              <li><b className="text-[var(--text)]">移动与缩放</b>:滚轮平移,Ctrl+滚轮或双指捏合缩放;抓手工具拖动画布,空格+拖动也可以。左下角小地图点按跳转、拖视口框移动;磁吸开关控制对齐辅助线与网格吸附。</li>
+              <li><b className="text-[var(--text)]">移动与缩放</b>:滚轮缩放(以指针为中心),Shift+滚轮横向平移,Ctrl+滚轮或双指捏合也是缩放;抓手工具拖动画布,空格+拖动也可以。左下角小地图点按跳转、拖视口框移动;磁吸开关控制对齐辅助线与网格吸附。</li>
               <li><b className="text-[var(--text)]">文本 @ 引用</b>:双击文本节点编辑,正文里输入 @ 会弹出已连接的上游图片,选中插入 @文件名 引用标记,写清怎么用这张参考图。</li>
               <li><b className="text-[var(--text)]">状态标记</b>:
                 <span style={{ color: STATUS_META.baseline.color }}> 基准</span>、

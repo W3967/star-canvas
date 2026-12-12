@@ -1,5 +1,5 @@
 [package]
-name = "star-canvas"
+name = "ranmiki-canvas"
 version = "0.1.0"
 description = "星空画布 · 兰未晞的独立无限画布"
 authors = ["W3967"]
@@ -9,7 +9,7 @@ rust-version = "1.77"
 # Tauri 2 在移动端需要一个 cdylib，桌面端只是 rlib；
 # 三种 crate-type 一起给是官方模板的写法，Windows 打包只用到 rlib。
 [lib]
-name = "star_canvas_lib"
+name = "ranmiki_canvas_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
