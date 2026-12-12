@@ -13,7 +13,12 @@ type Tab = "settings" | "usage";
 
 const CHANNELS = [
   { value: "comfy", label: "本机 ComfyUI", hint: "零费用，支持参考图" },
-  { value: "doubao", label: "豆包", hint: "火山方舟，按张计费" },
+  { value: "doubao", label: "豆包 API", hint: "火山方舟，按张计费" },
+  {
+    value: "doubao-app",
+    label: "豆包客户端",
+    hint: "驱动本机豆包电脑版，用你的会员权益/免费额度；客户端要开着",
+  },
 ] as const;
 
 function chip(active: boolean) {

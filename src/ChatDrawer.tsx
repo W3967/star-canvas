@@ -157,7 +157,7 @@ export function ChatDrawer({
   const [count, setCount] = useState(1);
   const [durationTier, setDurationTier] = useState<DurationTier>("medium");
   // P007B：生图通道。本机 ComfyUI 零费用；豆包走火山方舟（按张计费）。
-  const [channel, setChannel] = useState<"comfy" | "doubao">("comfy");
+  const [channel, setChannel] = useState<"comfy" | "doubao" | "doubao-app">("comfy");
   const [text, setText] = useState("");
   const [refs, setRefs] = useState<string[]>([]);
   const [mention, setMention] = useState<{ query: string; start: number } | null>(
@@ -791,7 +791,9 @@ export function ChatDrawer({
             {(
               [
                 { value: "comfy", label: "本机 ComfyUI" },
-                { value: "doubao", label: "豆包" },
+                { value: "doubao", label: "豆包 API" },
+                // P014：驱动本机豆包电脑版，用客户端权益/免费额度
+                { value: "doubao-app", label: "豆包客户端" },
               ] as const
             ).map((opt) => (
               <button

@@ -11,6 +11,7 @@ pub mod chat;
 pub mod comfy;
 pub mod db;
 pub mod doubao;
+pub mod doubao_app;
 pub mod gc;
 pub mod media;
 pub mod preset;
@@ -1078,6 +1079,14 @@ fn add_asset_to_board(
     )
 }
 
+// --- P014：豆包客户端通道 ---------------------------------------------------
+
+/// 客户端通道的当前状态（前端用来提示"豆包没开/没开调试口"）。
+#[tauri::command]
+fn doubao_app_status() -> serde_json::Value {
+    doubao_app::probe(&doubao_app::DoubaoAppConfig::from_env())
+}
+
 /// 生成 N 个测试节点，专门用于 P003 的 500 节点性能验收。
 #[tauri::command]
 fn bench_seed(state: State<AppState>, board_id: String, count: i64) -> Result<i64, String> {
@@ -1278,6 +1287,8 @@ pub fn run() {
             set_asset_tags,
             delete_asset,
             add_asset_to_board,
+            // P014：豆包客户端通道
+            doubao_app_status,
         ])
         .run(tauri::generate_context!())
         .expect("星空画布启动失败");

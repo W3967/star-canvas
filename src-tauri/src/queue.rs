@@ -209,9 +209,21 @@ pub fn run_image_task(
                     .map(|img| (img.bytes, img.mime))
                     .collect()
             }
+            // P014：驱动本机的豆包电脑版（走客户端权益/免费额度，不走 API 计费）
+            "doubao-app" => {
+                let config = crate::doubao_app::DoubaoAppConfig::from_env();
+                let req = crate::doubao_app::DoubaoAppRequest {
+                    prompt: prompt.clone(),
+                    ref_images: refs.clone(),
+                };
+                crate::doubao_app::generate(&config, &req)?
+                    .into_iter()
+                    .map(|img| (img.bytes, img.mime))
+                    .collect()
+            }
             other => {
                 return Err(format!(
-                    "生图通道 {other} 还没接上（现在支持 comfy / doubao）"
+                    "生图通道 {other} 还没接上（现在支持 comfy / doubao / doubao-app）"
                 ))
             }
         };
