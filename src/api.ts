@@ -362,6 +362,32 @@ export interface StarCanvasApi {
   arkKeyConfigured(): Promise<boolean>;
   /** P009c：把节点原图复制到指定路径（保存框由前端先弹）。 */
   saveOriginalTo(args: { boardId: string; nodeId: string; dest: string }): Promise<{ ok: true }>;
+
+  // --- P012b：资产库 -------------------------------------------------------
+  /** 资产库列表：一张图一条，独立于任何画布。 */
+  listAssets(args: Record<string, never>): Promise<Asset[]>;
+  /** 导入一张图进资产库（字节由调用方编码成 base64）。 */
+  importAsset(args: {
+    title: string;
+    filename: string;
+    mime: string;
+    originalBase64: string;
+    naturalW?: number;
+    naturalH?: number;
+  }): Promise<Asset>;
+  renameAsset(args: { id: string; title: string }): Promise<{ ok: true }>;
+  setAssetTags(args: { id: string; tags: string[] }): Promise<{ ok: true }>;
+  deleteAsset(args: { id: string }): Promise<{ ok: true }>;
+  /** 从资产库拖到画布：复制文件和缩略图，建一个图片节点。 */
+  addAssetToBoard(args: {
+    boardId: string;
+    assetId: string;
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+    connectFromIds: string[];
+  }): Promise<{ id: string }>;
 }
 
 /**
@@ -466,6 +492,15 @@ function decorateNode(raw: Record<string, unknown>, dir: string): CanvasNode {
     thumbUrl: blobUrl(dir, node.thumbBlobKey),
     originalUrl: blobUrl(dir, node.imageBlobKey),
     posterUrl: blobUrl(dir, node.posterBlobKey),
+  };
+}
+
+/** P012b：资产同样是「库里存 blob_key、前端补 URL」。 */
+function decorateAsset(raw: Asset, dir: string): Asset {
+  return {
+    ...raw,
+    thumbUrl: blobUrl(dir, raw.thumbKey),
+    originalUrl: blobUrl(dir, raw.blobKey),
   };
 }
 
@@ -741,7 +776,74 @@ function createTauriApi(): StarCanvasApi {
       await invoke("save_original_to", args);
       return { ok: true as const };
     },
+
+    // --- P012b：资产库 -------------------------------------------------------
+
+    async listAssets() {
+      const dir = await dataDir();
+      const rows = await invoke<Asset[]>("list_assets");
+      return rows.map((asset) => decorateAsset(asset, dir));
+    },
+
+    async importAsset(args) {
+      const dir = await dataDir();
+      const asset = await invoke<Asset>("import_asset", {
+        title: args.title,
+        filename: args.filename,
+        mime: args.mime,
+        originalBase64: args.originalBase64,
+        naturalW: args.naturalW ?? null,
+        naturalH: args.naturalH ?? null,
+      });
+      return decorateAsset(asset, dir);
+    },
+
+    async renameAsset(args) {
+      await invoke("rename_asset", { id: args.id, title: args.title });
+      return { ok: true as const };
+    },
+
+    async setAssetTags(args) {
+      await invoke("set_asset_tags", { id: args.id, tags: args.tags });
+      return { ok: true as const };
+    },
+
+    async deleteAsset(args) {
+      await invoke("delete_asset", { id: args.id });
+      return { ok: true as const };
+    },
+
+    async addAssetToBoard(args) {
+      const id = await invoke<string>("add_asset_to_board", {
+        boardId: args.boardId,
+        assetId: args.assetId,
+        x: args.x,
+        y: args.y,
+        w: args.w,
+        h: args.h,
+        connectFromIds: args.connectFromIds,
+      });
+      return { id };
+    },
   };
+}
+
+/** P012b：资产库的一张图。独立于任何画布，拖到画布时是复制不是引用。 */
+export interface Asset {
+  id: string;
+  title: string;
+  /** 相对 media 目录：`_assets/<id>.<ext>` */
+  blobKey: string;
+  /** 缩略图相对路径；生成失败时为 null（前端退回原图） */
+  thumbKey: string | null;
+  mime: string;
+  naturalW: number | null;
+  naturalH: number | null;
+  tags: string[];
+  createdAt: number;
+  /** 运行时由 decorateAsset 补上，不入库 */
+  thumbUrl?: string | null;
+  originalUrl?: string | null;
 }
 
 /** P008：设置在 settings.json 里，密钥不在这里。 */

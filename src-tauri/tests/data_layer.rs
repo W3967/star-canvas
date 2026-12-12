@@ -55,13 +55,17 @@ fn sample_node(board_id: &str, id: &str, title: &str) -> CanvasNode {
     }
 }
 
-/// 迁移：空库打开后应到最新版本，六表齐全，字段数符合设计。
+/// 迁移：空库打开后应到最新版本，表齐全，字段数符合设计。
 #[test]
 fn migration_creates_six_tables_with_expected_columns() {
     let dir = tmp_dir("migrate");
     let database = Db::open(&dir).unwrap();
 
-    assert_eq!(database.schema_version().unwrap(), 2, "应迁移到 v2（P007 加了通道与费用列）");
+    assert_eq!(
+        database.schema_version().unwrap(),
+        3,
+        "应迁移到 v3（P012b 加了资产库 assets 表）"
+    );
 
     let conn = database.lock();
     let expected = [
@@ -71,6 +75,7 @@ fn migration_creates_six_tables_with_expected_columns() {
         ("groups", 9),
         ("tasks", 18),
         ("messages", 8),
+        ("assets", 9),
     ];
     for (table, want_cols) in expected {
         let cols: i64 = conn
@@ -184,7 +189,7 @@ fn reopen_after_restart_keeps_data() {
     let database = Db::open(&dir).unwrap();
     // 注意顺序：schema_version() 内部会 lock()，必须先查完再拿 conn，
     // 否则同一线程对 std::sync::Mutex 重入 lock = 死锁（P002 第一次跑就挂在这）。
-    assert_eq!(database.schema_version().unwrap(), 2);
+    assert_eq!(database.schema_version().unwrap(), 3);
     let conn = database.lock();
     let data = db::get_board_data(&conn, "board-r").unwrap();
     assert_eq!(data.board.title, "重启测试");
@@ -1562,4 +1567,260 @@ fn image_mode_does_not_call_deepseek() {
     assert_eq!(tasks[0].status, "pending");
     assert_eq!(tasks[0].wake_state, "queued");
     assert_eq!(tasks[0].provider.as_deref(), Some("comfy"), "不传通道时默认本机 ComfyUI");
+}
+
+// --- P012b：资产库 ---------------------------------------------------------
+
+/// 造一张真 PNG（image crate 能解码），资产测试要用真字节生成缩略图。
+fn sample_png_pixels(w: u32, h: u32) -> Vec<u8> {
+    let img = image::RgbImage::from_fn(w, h, |x, y| {
+        image::Rgb([(x % 256) as u8, (y % 256) as u8, 128])
+    });
+    let mut png = Vec::new();
+    img.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+    png
+}
+
+/// 资产 CRUD：导入落 _assets/、标题/标签改得动、删除进回收站。
+#[test]
+fn assets_migration_and_crud_roundtrip() {
+    use ranmiki_canvas_lib::assets;
+
+    let dir = tmp_dir("assets-crud");
+    let database = Db::open(&dir).unwrap();
+    let media_dir = database.data_dir.join("media");
+    let png = sample_png_pixels(64, 48);
+
+    let asset = {
+        let conn = database.lock();
+        assets::insert(
+            &conn,
+            &database.data_dir,
+            "测试资产".into(),
+            "test.png",
+            "image/png".into(),
+            &png,
+            Some(64),
+            Some(48),
+        )
+        .unwrap()
+    };
+
+    assert!(
+        asset.blob_key.starts_with("_assets/"),
+        "资产文件必须在 _assets/ 下: {}",
+        asset.blob_key
+    );
+    assert!(media_dir.join(&asset.blob_key).exists(), "原图没落盘");
+    let thumb_key = asset.thumb_key.clone().expect("缩略图应该生成");
+    assert!(media_dir.join(&thumb_key).exists(), "缩略图没落盘");
+    assert_eq!(asset.title, "测试资产");
+    assert!(asset.tags.is_empty());
+    assert_eq!(asset.natural_w, Some(64));
+
+    // 列表读得回来
+    {
+        let conn = database.lock();
+        let list = assets::list(&conn).unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].id, asset.id);
+        assert_eq!(list[0].blob_key, asset.blob_key);
+    }
+
+    // 改名 + 标签（空白标签要被过滤掉）
+    {
+        let conn = database.lock();
+        assets::rename(&conn, &asset.id, "改名后").unwrap();
+        assets::set_tags(
+            &conn,
+            &asset.id,
+            &["白发".to_string(), "   ".to_string(), "礼服".to_string()],
+        )
+        .unwrap();
+        let got = assets::get(&conn, &asset.id).unwrap().unwrap();
+        assert_eq!(got.title, "改名后");
+        assert_eq!(
+            got.tags,
+            vec!["白发".to_string(), "礼服".to_string()],
+            "空白标签要过滤掉"
+        );
+    }
+
+    // 空标题要拒绝，不能写进库
+    {
+        let conn = database.lock();
+        assert!(assets::rename(&conn, &asset.id, "   ").is_err(), "空标题应报错");
+    }
+
+    // 删除：表行清掉，文件进回收站（不是直接销毁）
+    {
+        let conn = database.lock();
+        assets::delete(&conn, &database.data_dir, &asset.id).unwrap();
+        assert!(assets::list(&conn).unwrap().is_empty(), "表行应该删掉");
+    }
+    assert!(!media_dir.join(&asset.blob_key).exists(), "原图应已移出 media");
+    assert!(
+        database.data_dir.join("trash").join(&asset.blob_key).exists(),
+        "原图应该在回收站里"
+    );
+}
+
+/// 技术卡第十节第 3 条：画布回收的判据只看 nodes 表，资产的 blob 不能被误删。
+#[test]
+fn asset_blobs_are_never_collected_by_board_gc() {
+    use ranmiki_canvas_lib::{assets, gc, media};
+
+    let dir = tmp_dir("assets-gc");
+    let database = Db::open(&dir).unwrap();
+    let board_id = "board-assets";
+    {
+        let conn = database.lock();
+        db::create_board(&conn, board_id, "资产板", 1).unwrap();
+    }
+
+    let png = sample_png_pixels(32, 32);
+    let asset = {
+        let conn = database.lock();
+        assets::insert(
+            &conn,
+            &database.data_dir,
+            "资产".into(),
+            "a.png",
+            "image/png".into(),
+            &png,
+            Some(32),
+            Some(32),
+        )
+        .unwrap()
+    };
+
+    // 板上节点有自己的文件（sample_node 的 blob_key 规则是 <boardId>/<id>.png）
+    {
+        let conn = database.lock();
+        db::upsert_node(&conn, &sample_node(board_id, "n1", "节点")).unwrap();
+    }
+    media::save_original(&database.data_dir, board_id, "n1", "png", &png).unwrap();
+
+    // 候选 blob 里只有节点自己的，没有资产
+    {
+        let conn = database.lock();
+        let keys = db::collect_blob_keys(&conn, board_id, &["n1".to_string()]).unwrap();
+        assert!(
+            keys.iter().all(|k| !k.starts_with("_assets/")),
+            "资产的 blob 不能被当成画布节点的媒体: {keys:?}"
+        );
+        assert!(
+            keys.contains(&format!("{board_id}/n1.png")),
+            "节点自己的 blob 要收进来"
+        );
+    }
+
+    // 删节点 + GC：只回收节点那份，资产文件原地不动
+    {
+        let conn = database.lock();
+        gc::delete_nodes_with_gc(&conn, &database.data_dir, board_id, &["n1".to_string()])
+            .unwrap();
+    }
+    let media_dir = database.data_dir.join("media");
+    assert!(
+        !media_dir.join(board_id).join("n1.png").exists(),
+        "节点文件该进回收站"
+    );
+    assert!(
+        media_dir.join(&asset.blob_key).exists(),
+        "资产文件必须还在，不能被画布回收带走"
+    );
+}
+
+/// 拖到画布是**复制**：节点拿到自己的一份，之后删资产不影响它。
+#[test]
+fn asset_copied_to_board_survives_asset_delete() {
+    use ranmiki_canvas_lib::assets;
+
+    let dir = tmp_dir("assets-copy");
+    let database = Db::open(&dir).unwrap();
+    let board_id = "board-copy";
+    {
+        let conn = database.lock();
+        db::create_board(&conn, board_id, "复制板", 1).unwrap();
+    }
+    let png = sample_png_pixels(40, 60);
+    let asset = {
+        let conn = database.lock();
+        assets::insert(
+            &conn,
+            &database.data_dir,
+            "原资产".into(),
+            "a.png",
+            "image/png".into(),
+            &png,
+            Some(40),
+            Some(60),
+        )
+        .unwrap()
+    };
+
+    let node_id = {
+        let conn = database.lock();
+        assets::add_to_board(
+            &conn,
+            &database.data_dir,
+            board_id,
+            &asset.id,
+            100.0,
+            200.0,
+            300.0,
+            334.0,
+            &[],
+        )
+        .unwrap()
+    };
+
+    let (node_blob, node_thumb, node_title, node_w, node_natural, node_kind, node_x) = {
+        let conn = database.lock();
+        let data = db::get_board_data(&conn, board_id).unwrap();
+        let n = data
+            .nodes
+            .iter()
+            .find(|n| n.id == node_id)
+            .expect("节点该建出来");
+        (
+            n.image_blob_key.clone().expect("节点要有原图"),
+            n.thumb_blob_key.clone(),
+            n.title.clone(),
+            n.w,
+            n.natural_w,
+            n.kind.clone(),
+            n.x,
+        )
+    };
+    assert!(
+        node_blob.starts_with(&format!("{board_id}/")),
+        "复制到板目录，不是复用资产路径: {node_blob}"
+    );
+    assert_ne!(node_blob, asset.blob_key, "不能复用资产的 blob_key");
+    assert_eq!(node_kind, "image");
+    assert_eq!(node_title, "原资产");
+    assert_eq!(node_w, 300.0);
+    assert_eq!(node_x, 100.0);
+    assert_eq!(node_natural, Some(40));
+    assert!(node_thumb.is_some(), "缩略图该复制一份");
+
+    let media_dir = database.data_dir.join("media");
+    assert!(media_dir.join(&node_blob).exists(), "复制来的原图要落盘");
+
+    // 删掉资产：节点这份必须还在
+    {
+        let conn = database.lock();
+        assets::delete(&conn, &database.data_dir, &asset.id).unwrap();
+    }
+    assert!(
+        media_dir.join(&node_blob).exists(),
+        "删资产不该影响已复制到画布的节点"
+    );
+    assert!(
+        !media_dir.join(&asset.blob_key).exists(),
+        "资产自己的文件已移走"
+    );
 }

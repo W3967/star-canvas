@@ -119,6 +119,26 @@ ALTER TABLE tasks ADD COLUMN estimated_cost REAL;
 ALTER TABLE tasks ADD COLUMN actual_cost REAL;
 ALTER TABLE tasks ADD COLUMN confirmed INTEGER NOT NULL DEFAULT 0;
 "#,
+    // ---- v3：资产库（P012b）----
+    //
+    // 资产独立于画布存在：blob_key 指向 media/_assets/ 下，不在任何 board 目录里。
+    // 拖到画布时是**复制**（新节点走自己的 <boardId>/<nodeId>.<ext>），所以删资产
+    // 不影响已有节点、删节点也不影响资产。反过来，画布的媒体回收只看 nodes 表，
+    // 天然不会碰这里的 blob。
+    r#"
+CREATE TABLE assets (
+  id          TEXT PRIMARY KEY,
+  title       TEXT NOT NULL,
+  blob_key    TEXT NOT NULL,
+  thumb_key   TEXT,
+  mime        TEXT NOT NULL,
+  natural_w   INTEGER,
+  natural_h   INTEGER,
+  tags        TEXT NOT NULL DEFAULT '[]',
+  created_at  INTEGER NOT NULL
+);
+CREATE INDEX idx_assets_created ON assets(created_at);
+"#,
 ];
 
 /// 连接包在 Arc 里，命令可以把它交给工作线程，不必占着主线程。

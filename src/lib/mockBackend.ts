@@ -852,6 +852,27 @@ export function createMockApi(): StarCanvasApi {
     async saveOriginalTo() {
       return { ok: true as const };
     },
+
+    // --- P012b：mock 数据层没有资产存储，只保证接口形状 ---------------------
+    // 导入直接报错而不是假装成功：资产库在浏览器 mock 里本来就不存在。
+    async listAssets() {
+      return [];
+    },
+    async importAsset() {
+      throw new Error("浏览器 mock 数据层没有资产库，请用桌面版");
+    },
+    async renameAsset() {
+      throw new Error("浏览器 mock 数据层没有资产库，请用桌面版");
+    },
+    async setAssetTags() {
+      throw new Error("浏览器 mock 数据层没有资产库，请用桌面版");
+    },
+    async deleteAsset() {
+      throw new Error("浏览器 mock 数据层没有资产库，请用桌面版");
+    },
+    async addAssetToBoard() {
+      throw new Error("浏览器 mock 数据层没有资产库，请用桌面版");
+    },
   };
 }
 

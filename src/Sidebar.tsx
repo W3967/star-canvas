@@ -6,7 +6,9 @@
 //
 // 顶部栏（header）在 P012a 被删掉，元素按技术卡 3.3 的搬迁表搬到这里：
 // 画布名 / 统计 / 画布列表 / 新建 / 对话 / 整理画布 / 撤销重做 / 设置。
+import { useState } from "react";
 import type { BoardMeta } from "./api";
+import { AssetLibrary } from "./AssetLibrary";
 import { Icon } from "./lib/icon";
 
 export interface SidebarStats {
@@ -38,6 +40,8 @@ export interface SidebarProps {
   onToggleChat: () => void;
   onArrange: () => void;
   onOpenSettings: () => void;
+  /** 提示条（资产库导入/删除的结果要让用户看见） */
+  onNotice: (text: string, tone?: "info" | "error") => void;
 }
 
 /** 导航行：224×32、圆角 8、14px、左内边距 9（TapNow 实测值）。 */
@@ -71,7 +75,10 @@ export function Sidebar({
   onToggleChat,
   onArrange,
   onOpenSettings,
+  onNotice,
 }: SidebarProps) {
+  // P012b：侧边栏有两个视图 —— 画布视图和资产库视图。
+  const [view, setView] = useState<"board" | "assets">("board");
   const statsText = stats.boardReady
     ? `${stats.nodes} 节点 · ${stats.edges} 连线${
         stats.groups > 0 ? ` · ${stats.groups} 分组` : ""
@@ -89,6 +96,10 @@ export function Sidebar({
     >
       {/* 收起时外层宽度是 0，里面这层固定 240 宽，视觉上滑出去 */}
       <div className="flex h-full w-[240px] shrink-0 flex-col gap-1 p-2">
+        {view === "assets" ? (
+          <AssetLibrary onBack={() => setView("board")} onNotice={onNotice} />
+        ) : (
+          <>
         {/* 顶部：星标 + 产品名 + 收起 */}
         <div className="flex h-8 items-center gap-1.5 pl-[9px] pr-0.5">
           <span className="text-[var(--accent)]">
@@ -188,16 +199,15 @@ export function Sidebar({
 
         {/* 功能入口 */}
         <div className="mt-1 flex flex-col gap-1 border-t border-[var(--border)] pt-2">
-          {/* P012b 才有资产库的数据层。这里先占位并置灰：不许假装能用。 */}
+          {/* P012b：资产库入口（技术卡第四节）。点进去右侧原来是同一个侧边栏换成网格。 */}
           <button
             type="button"
-            disabled
-            title="资产库在 P012b 上线"
-            className={`${navClass(false)} cursor-not-allowed opacity-45 hover:bg-transparent`}
+            className={navClass(false)}
+            title="资产库：跨画布复用的图片，拖到画布是复制"
+            onClick={() => setView("assets")}
           >
             <Icon name="image" size={16} />
             <span className="min-w-0 flex-1 truncate">资产</span>
-            <span className="text-[10px] tracking-wide text-[var(--dim)]">待做</span>
           </button>
           <button
             type="button"
@@ -265,6 +275,8 @@ export function Sidebar({
             设置
           </button>
         </div>
+          </>
+        )}
       </div>
     </aside>
   );

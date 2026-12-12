@@ -33,12 +33,14 @@ import {
   api,
   type ApiResponse,
   type AppSettings,
+  type Asset,
   type BoardMeta,
   type Snapshot,
 } from "./api";
 import { PRESET_ASSETS } from "./presets";
 import { SettingsPanel } from "./SettingsPanel";
 import { Sidebar } from "./Sidebar";
+import { ASSET_DRAG_TYPE } from "./lib/assetDrag";
 import { save } from "@tauri-apps/plugin-dialog";
 import {
   ChatDrawer,
@@ -2413,6 +2415,54 @@ export function App() {
     [],
   );
 
+  // P012b：从资产库拖到画布 —— **复制**一份，不是引用。
+  // 新节点拿到自己的 <boardId>/<nodeId>.<ext>，所以改/删资产都不影响它。
+  const dropAssetOnCanvas = useCallback(
+    async (assetId: string, at: { x: number; y: number }) => {
+      const boardId = boardIdRef.current;
+      if (!boardId) return;
+      const asset = queryClient
+        .getQueryData<Asset[]>(["assets"])
+        ?.find((item) => item.id === assetId);
+      // 尺寸算法和 processFiles 一致：宽 420 起,高不超过 600,宽不小于 200,再加标题条
+      const nw = asset?.naturalW && asset.naturalW > 0 ? asset.naturalW : 1024;
+      const nh = asset?.naturalH && asset.naturalH > 0 ? asset.naturalH : 1024;
+      let w = 420;
+      let imgH = (w * nh) / nw;
+      if (imgH > 600) {
+        imgH = 600;
+        w = (imgH * nw) / nh;
+      }
+      if (w < 200) {
+        w = 200;
+        imgH = (w * nh) / nw;
+      }
+      const h = Math.round(imgH) + TITLE_STRIP;
+      pushHistory();
+      try {
+        const { id: nodeId } = await api.addAssetToBoard({
+          boardId,
+          assetId,
+          x: Math.round(at.x - w / 2),
+          y: Math.round(at.y - h / 2),
+          w: Math.round(w),
+          h,
+          connectFromIds: [],
+        });
+        await invalidateBoard(boardId);
+        setSelectedIds([nodeId]);
+        setSelectedEdgeId(null);
+        showNotice("资产已复制到画布:改资产不影响这个节点");
+      } catch (error) {
+        showNotice(
+          `没放上:${error instanceof Error ? error.message : String(error)}`,
+          "error",
+        );
+      }
+    },
+    [queryClient, pushHistory, invalidateBoard, showNotice],
+  );
+
   const openTextEditor = useCallback(
     (atWorld: { x: number; y: number } | null, connectFromIds: string[] = [], title = "") => {
       setEditorError("");
@@ -3794,6 +3844,7 @@ export function App() {
           onToggleChat={() => setChatOpen((v) => !v)}
           onArrange={arrangeBoard}
           onOpenSettings={() => setSettingsOpen(true)}
+          onNotice={showNotice}
         />
 
         {/* canvas */}
@@ -3819,6 +3870,11 @@ export function App() {
             event.preventDefault();
             setDragOver(false);
             const pos = eventPos(event as unknown as ReactPointerEvent);
+            const assetId = event.dataTransfer.getData(ASSET_DRAG_TYPE);
+            if (assetId) {
+              void dropAssetOnCanvas(assetId, toWorld(pos.x, pos.y));
+              return;
+            }
             void processFiles(Array.from(event.dataTransfer.files), toWorld(pos.x, pos.y));
           }}
         >

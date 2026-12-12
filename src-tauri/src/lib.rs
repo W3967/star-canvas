@@ -5,6 +5,7 @@
 // P003 起才接画布引擎（前端）。
 //
 // 红线：Rust 侧永远不向外暴露 API Key；生成请求由 Rust 发（P007）。
+pub mod assets;
 pub mod backup;
 pub mod chat;
 pub mod comfy;
@@ -973,6 +974,91 @@ fn seed_preset(
     Ok(serde_json::json!({ "ok": true }))
 }
 
+// --- P012b：资产库 ---------------------------------------------------------
+
+/// 资产库列表。缩略图 URL 由前端按 blob_key 拼（和节点一致走 asset 协议）。
+#[tauri::command]
+fn list_assets(state: State<AppState>) -> Result<Vec<assets::Asset>, String> {
+    assets::list_of(&state.db)
+}
+
+/// 导入一张图片进资产库。字节由前端在用户选完文件后以 base64 传来。
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+fn import_asset(
+    state: State<AppState>,
+    title: String,
+    filename: String,
+    mime: String,
+    original_base64: String,
+    natural_w: Option<i64>,
+    natural_h: Option<i64>,
+) -> Result<assets::Asset, String> {
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(original_base64.as_bytes())
+        .map_err(|e| format!("资产 base64 解码失败: {e}"))?;
+    if bytes.len() > 30 * 1024 * 1024 {
+        return Err("资产超过 30MB，先压缩一下再导入".into());
+    }
+    let conn = state.db.lock();
+    assets::insert(
+        &conn,
+        &state.db.data_dir,
+        title,
+        &filename,
+        mime,
+        &bytes,
+        natural_w,
+        natural_h,
+    )
+}
+
+#[tauri::command]
+fn rename_asset(state: State<AppState>, id: String, title: String) -> Result<(), String> {
+    let conn = state.db.lock();
+    assets::rename(&conn, &id, &title)
+}
+
+#[tauri::command]
+fn set_asset_tags(state: State<AppState>, id: String, tags: Vec<String>) -> Result<(), String> {
+    let conn = state.db.lock();
+    assets::set_tags(&conn, &id, &tags)
+}
+
+/// 删除资产：文件进回收站（7 天内可通过备份找回），表行立即删掉。
+#[tauri::command]
+fn delete_asset(state: State<AppState>, id: String) -> Result<(), String> {
+    let conn = state.db.lock();
+    assets::delete(&conn, &state.db.data_dir, &id)
+}
+
+/// 从资产库拖到画布：复制文件和缩略图，建一个图片节点，返回新节点 id。
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+fn add_asset_to_board(
+    state: State<AppState>,
+    board_id: String,
+    asset_id: String,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    connect_from_ids: Vec<String>,
+) -> Result<String, String> {
+    let conn = state.db.lock();
+    assets::add_to_board(
+        &conn,
+        &state.db.data_dir,
+        &board_id,
+        &asset_id,
+        x,
+        y,
+        w,
+        h,
+        &connect_from_ids,
+    )
+}
+
 /// 生成 N 个测试节点，专门用于 P003 的 500 节点性能验收。
 #[tauri::command]
 fn bench_seed(state: State<AppState>, board_id: String, count: i64) -> Result<i64, String> {
@@ -1163,6 +1249,13 @@ pub fn run() {
             retry_task,
             bench_seed,
             seed_preset,
+            // P012b：资产库
+            list_assets,
+            import_asset,
+            rename_asset,
+            set_asset_tags,
+            delete_asset,
+            add_asset_to_board,
         ])
         .run(tauri::generate_context!())
         .expect("星空画布启动失败");
