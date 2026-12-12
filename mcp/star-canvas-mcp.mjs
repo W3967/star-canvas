@@ -103,6 +103,16 @@ function nodeRow(r) {
     checklist: r.checklist === null ? null : safeJson(r.checklist),
     imageBlobKey: r.image_blob_key,
     thumbBlobKey: r.thumb_blob_key,
+    posterBlobKey: r.poster_blob_key,
+    origFilename: r.orig_filename,
+    mime: r.mime,
+    // 图片真实像素：AI 需要知道原图多大才能决定要不要放大/裁切
+    naturalW: r.natural_w,
+    naturalH: r.natural_h,
+    stackId: r.stack_id,
+    stackOrder: r.stack_order,
+    pinColor: r.pin_color,
+    durationSec: r.duration_sec,
     taskId: r.task_id,
     generatedAt: r.generated_at,
   };
@@ -541,7 +551,8 @@ function addImageNode(args = {}) {
     written.push(originalPath);
 
     // 5) 建节点（thumb_blob_key 留 NULL：方案 A）
-    const title = String(args.title ?? basename(filePath));
+    // 标题默认去扩展名：界面上节点标题写成「S1_half」而不是「S1_half.png」
+    const title = String(args.title ?? basename(filePath, extname(filePath)));
     db.prepare(
       `INSERT INTO nodes (id, board_id, kind, title, body, status, x, y, w, h, z,
          preset_key, image_blob_key, thumb_blob_key, orig_filename, mime,
