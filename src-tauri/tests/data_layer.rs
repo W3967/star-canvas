@@ -61,7 +61,7 @@ fn migration_creates_six_tables_with_expected_columns() {
     let dir = tmp_dir("migrate");
     let database = Db::open(&dir).unwrap();
 
-    assert_eq!(database.schema_version().unwrap(), 1, "应迁移到 v1");
+    assert_eq!(database.schema_version().unwrap(), 2, "应迁移到 v2（P007 加了通道与费用列）");
 
     let conn = database.lock();
     let expected = [
@@ -69,7 +69,7 @@ fn migration_creates_six_tables_with_expected_columns() {
         ("nodes", 31),
         ("edges", 5),
         ("groups", 9),
-        ("tasks", 14),
+        ("tasks", 18),
         ("messages", 8),
     ];
     for (table, want_cols) in expected {
@@ -184,7 +184,7 @@ fn reopen_after_restart_keeps_data() {
     let database = Db::open(&dir).unwrap();
     // 注意顺序：schema_version() 内部会 lock()，必须先查完再拿 conn，
     // 否则同一线程对 std::sync::Mutex 重入 lock = 死锁（P002 第一次跑就挂在这）。
-    assert_eq!(database.schema_version().unwrap(), 1);
+    assert_eq!(database.schema_version().unwrap(), 2);
     let conn = database.lock();
     let data = db::get_board_data(&conn, "board-r").unwrap();
     assert_eq!(data.board.title, "重启测试");
@@ -882,6 +882,7 @@ fn preset_reimport_replaces_canvas_keeps_conversation_and_rejects_bad_zip() {
                 ref_node_ids: vec![],
                 result_node_ids: vec![],
                 error: None,
+                provider: Some("comfy".into()),
                 created_at: 1,
                 updated_at: 1,
             },
@@ -1162,6 +1163,7 @@ fn task_row(board_id: &str, id: &str) -> GenTask {
         ref_node_ids: vec![],
         result_node_ids: vec![],
         error: None,
+        provider: Some("comfy".into()),
         created_at: 1,
         updated_at: 1,
     }

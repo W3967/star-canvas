@@ -784,6 +784,8 @@ pub fn enqueue_media_message(
             ref_node_ids: ref_node_ids.to_vec(),
             result_node_ids: vec![],
             error: None,
+            // P007：默认走本机 ComfyUI；P007B 起可切 dashscope/doubao/gemini
+            provider: Some("comfy".into()),
             created_at: now,
             updated_at: now,
         },
