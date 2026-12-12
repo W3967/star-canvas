@@ -204,6 +204,29 @@ fn import_backup(state: State<AppState>, src: String) -> Result<backup::BackupIn
     backup::import(&state.db, &PathBuf::from(src), now_ms())
 }
 
+/// P009c：把节点的原图复制到用户选好的路径。
+/// 前端先用系统保存框拿到 dest，这里只负责拷贝，不弹任何界面。
+#[tauri::command]
+fn save_original_to(
+    state: State<AppState>,
+    board_id: String,
+    node_id: String,
+    dest: String,
+) -> Result<(), String> {
+    let data_dir = state.db.data_dir.clone();
+    let key = {
+        let conn = state.db.lock();
+        let node = db::get_node(&conn, &board_id, &node_id)?
+            .ok_or_else(|| format!("节点 {node_id} 不存在"))?;
+        node.image_blob_key
+            .or(node.poster_blob_key)
+            .ok_or_else(|| "这个节点没有原图".to_string())?
+    };
+    let src = media::resolve_blob_path(&data_dir, &key)?;
+    std::fs::copy(&src, &dest).map_err(|e| format!("保存到 {dest} 失败: {e}"))?;
+    Ok(())
+}
+
 /// P007B：写入豆包（火山方舟）密钥。只在 Rust 侧加密落盘，不回传前端。
 #[tauri::command]
 fn set_ark_key(state: State<AppState>, key: String) -> Result<(), String> {
@@ -1024,6 +1047,8 @@ pub fn run() {
         }))
         // P007：生成完成/失败弹系统通知
         .plugin(tauri_plugin_notification::init())
+        // P009c：下载原图走系统保存框
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             // ---- 数据目录：%APPDATA%/star-canvas ----
             let data_dir = app
@@ -1114,6 +1139,7 @@ pub fn run() {
             usage_stats,
             set_deepseek_key,
             deepseek_key_configured,
+            save_original_to,
             // P003：前端 api.* 语义命令
             ensure_default_board,
             get_conversation,
