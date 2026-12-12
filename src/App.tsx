@@ -89,7 +89,7 @@ const STATUS_META: Record<NodeStatus, { label: string; color: string }> = {
   discarded: { label: "废图", color: "#9aa0b4" },
 };
 const STATUS_ORDER: NodeStatus[] = ["baseline", "candidate", "final", "discarded"];
-const EDGE_LABELS = ["参考", "变体", "重绘", "放大", "差分", "定稿自", "锁定"] as const;
+const EDGE_LABELS = ["参考", "变体", "重绘", "放大", "差分", "定稿自", "锁定", "生成自"] as const;
 type EdgeLabel = (typeof EDGE_LABELS)[number];
 const PIN_COLORS = ["#f2c572", "#e79ec4", "#7fb3e8", "#8fd0a8", "#b39df2", "#f08a6b"];
 const GROUP_COLORS = ["#9b8cf2", "#7fb3e8", "#8fd0a8", "#e79ec4", "#f2c572", "#6bd0c9"];
@@ -694,25 +694,44 @@ const NodeView = memo(function NodeView({
         </div>
       )}
 
-      {/* connection port: drag onto another node to link lineage */}
+      {/* connection port：拖动=连线；点一下=引用该节点生成（P012c）。
+          外层是透明热区（点得中），内层才是看到的那个圆点。 */}
       {showChrome && (
         <div
           data-port-for={node.id}
           role="button"
-          aria-label={`从「${node.title}」拖出连线`}
-          className="absolute top-1/2 z-10 flex -translate-y-1/2 items-center justify-center rounded-full"
+          aria-label={`从「${node.title}」拖出连线，或点一下引用它生成`}
+          title="拖动 = 连线；点一下 = 引用它生成"
+          className="absolute top-1/2 z-10 flex -translate-y-1/2 items-center justify-center"
           style={{
             right: "calc(-1 * clamp(9px, calc(13px * var(--inv-scale, 1)), 30px))",
-            width: "clamp(18px, calc(26px * var(--inv-scale, 1)), 60px)",
-            height: "clamp(18px, calc(26px * var(--inv-scale, 1)), 60px)",
-            background: "var(--accent)",
-            border: "2px solid #0a1226",
-            boxShadow: "0 2px 10px rgba(0,0,0,0.5)",
+            width: "clamp(26px, calc(36px * var(--inv-scale, 1)), 80px)",
+            height: "clamp(26px, calc(36px * var(--inv-scale, 1)), 80px)",
             cursor: "crosshair",
             touchAction: "none",
           }}
         >
-          <span className="block rounded-full" style={{ width: "38%", height: "38%", background: "#0a1226" }} />
+          <span
+            className="flex items-center justify-center rounded-full"
+            style={{
+              width: "clamp(18px, calc(26px * var(--inv-scale, 1)), 60px)",
+              height: "clamp(18px, calc(26px * var(--inv-scale, 1)), 60px)",
+              background: "var(--accent)",
+              border: "2px solid #0a1226",
+              boxShadow: "0 2px 10px rgba(0,0,0,0.5)",
+            }}
+          >
+            <span
+              aria-hidden="true"
+              className="select-none font-semibold leading-none"
+              style={{
+                fontSize: "clamp(12px, calc(18px * var(--inv-scale, 1)), 40px)",
+                color: "#0a1226",
+              }}
+            >
+              +
+            </span>
+          </span>
         </div>
       )}
 
@@ -1171,7 +1190,7 @@ type Gesture =
   | { mode: "drag"; pointerId: number; nodeId: string; startSX: number; startSY: number; orig: Map<string, Geom>; bbox: Rect; moved: boolean; downTime: number; wasSelected: boolean }
   | { mode: "groupDrag"; pointerId: number; groupId: string; startSX: number; startSY: number; origGroup: Rect; orig: Map<string, Geom>; moved: boolean }
   | { mode: "resize"; pointerId: number; nodeId: string; corner: string; startWX: number; startWY: number; orig: Geom; isImage: boolean; moved: boolean }
-  | { mode: "connect"; pointerId: number; fromId: string }
+  | { mode: "connect"; pointerId: number; fromId: string; startX: number; startY: number; moved: boolean }
   | { mode: "pinch"; ids: [number, number]; startDist: number; worldMid: { x: number; y: number }; vpStart: Viewport };
 
 type EditorState =
@@ -1314,6 +1333,9 @@ export function App() {
   const [checklistOpen, setChecklistOpen] = useState(false);
   // P008：设置/用量弹层
   const [settingsOpen, setSettingsOpen] = useState(false);
+  // P012c：卡片加号 → 「引用该节点生成」浮层（位置是画布容器内的屏幕坐标）
+  const [quickGen, setQuickGen] = useState<{ nodeId: string; sx: number; sy: number } | null>(null);
+  const [quickGenBusy, setQuickGenBusy] = useState(false);
   // P012a：左侧边栏展开/收起。状态存 settings.json（老配置没有这个键时读到「展开」）。
   const [boardDialog, setBoardDialog] = useState<
     | { mode: "create" }
@@ -2471,6 +2493,51 @@ export function App() {
     [],
   );
 
+  // P012c：卡片右侧的加号 —— 点一下弹出「引用该节点生成」。
+  // 浮层位置按卡片右侧边缘换算成屏幕坐标（和选中节点的 + 菜单同一套做法）。
+  // 不用 useCallback：它读 toScreen（依赖 vp），普通函数每次渲染重建最不容易出现旧闭包。
+  const openQuickGen = (nodeId: string) => {
+    const node = nodeById.get(nodeId);
+    if (!node) return;
+    const anchor = toScreen(node.x + node.w, node.y + node.h / 2);
+    setQuickGen({ nodeId, sx: Math.round(anchor.x + 14), sy: Math.round(anchor.y) });
+  };
+
+  const runQuickGen = async (node: CanvasNode) => {
+    const boardId = boardIdRef.current;
+    setQuickGen(null);
+    if (!boardId) return;
+    // 提示词沿用这张卡片自带的：生成结果节点带着当时的 prompt，图文节点带着正文；
+    // 都没有就退回标题（至少比空着强，用户可以在对话里改）。
+    const prompt = node.prompt?.trim() || node.body.trim() || node.title;
+    setQuickGenBusy(true);
+    try {
+      pushHistory();
+      await api.sendMessage({
+        boardId,
+        body: prompt,
+        refNodeIds: [node.id],
+        mode: "image",
+        ratio: "1:1",
+        count: 1,
+        durationTier: "medium",
+        wake: true,
+        // 关键：告诉后端从哪张卡片发起的，任务节点才会长在它右边
+        anchorNodeId: node.id,
+      });
+      await invalidateBoard(boardId);
+      await invalidateConversation(boardId);
+      showNotice("已从这张卡片发起图片生成，新卡片长在它右边");
+    } catch (error) {
+      showNotice(
+        `没发起生成:${error instanceof Error ? error.message : String(error)}`,
+        "error",
+      );
+    } finally {
+      setQuickGenBusy(false);
+    }
+  };
+
   // Internal clipboard for Ctrl/Cmd+C/V node copy-paste.
   const clipboardRef = useRef<string[]>([]);
   const pasteCountRef = useRef(0);
@@ -2717,6 +2784,7 @@ export function App() {
     setAddMenu(null);
     setContextMenu(null);
     setPlusMenuOpen(false);
+    setQuickGen(null);
 
     if (pointersRef.current.size === 2) {
       clearLongPress();
@@ -2759,7 +2827,16 @@ export function App() {
         setSelectedIds([fromId]);
         setSelectedEdgeId(null);
       }
-      gestureRef.current = { mode: "connect", pointerId: event.pointerId, fromId };
+      // P012c：端口点一下 = 引用该节点生成（弹菜单）；按住拖 = 照旧连线。
+      // 两者的区分放在 pointerup：移动不超过 4px 算点击。
+      gestureRef.current = {
+        mode: "connect",
+        pointerId: event.pointerId,
+        fromId,
+        startX: pos.x,
+        startY: pos.y,
+        moved: false,
+      };
       setConnectDrag({ fromId, wx: world.x, wy: world.y, hoverId: null });
       return;
     }
@@ -3090,6 +3167,9 @@ export function App() {
         return next;
       });
     } else if (gesture.mode === "connect") {
+      if (!gesture.moved && Math.hypot(pos.x - gesture.startX, pos.y - gesture.startY) > 4) {
+        gesture.moved = true;
+      }
       const hover = visibleAtWorld(world.x, world.y, gesture.fromId);
       setConnectDrag({
         fromId: gesture.fromId,
@@ -3267,6 +3347,11 @@ export function App() {
       const world = toWorld(pos.x, pos.y);
       const target = visibleAtWorld(world.x, world.y, gesture.fromId);
       setConnectDrag(null);
+      // P012c：没拖动 = 点了加号 → 弹「引用该节点生成」；拖了 = 照旧连线。
+      if (!gesture.moved) {
+        openQuickGen(gesture.fromId);
+        return;
+      }
       if (target) {
         pushHistory();
         createEdgeMutation.mutate({
@@ -4486,7 +4571,7 @@ export function App() {
 
           {hintVisible && boardReady && !boardEmpty && selectedIds.length === 0 && (
             <div className="pointer-events-none absolute bottom-[68px] left-1/2 z-20 w-max max-w-[88%] -translate-x-1/2 rounded-2xl border border-[var(--border)] bg-[rgba(10,18,38,0.85)] px-4 py-2 text-center text-xs leading-relaxed text-[var(--dim)] backdrop-blur sm:bottom-3 sm:rounded-full">
-              左侧 + 添加 · 双击空白新建 · 选中节点点右侧 + 续创 · 左边栏和未晞对话生成图/视频
+              左侧 + 添加 · 双击空白新建 · 卡片右侧 + 引用它生成 · 左边栏和未晞对话
             </div>
           )}
 
@@ -4922,6 +5007,40 @@ export function App() {
               </div>
             </div>
           )}
+
+          {/* P012c：卡片右侧加号 → 引用该节点生成（浮层锚在卡片右边，不建中间节点） */}
+          {quickGen &&
+            (() => {
+              const srcNode = nodeById.get(quickGen.nodeId);
+              if (!srcNode) return null;
+              return (
+                <div
+                  data-canvas-ui
+                  className="canvas-fade-in absolute z-40 w-56 rounded-2xl border border-[var(--border)] p-1.5 shadow-2xl backdrop-blur"
+                  style={{
+                    ...clampMenu(quickGen.sx, quickGen.sy, 224, 160),
+                    background: "rgba(16,26,52,0.96)",
+                  }}
+                  role="menu"
+                  aria-label="引用该节点生成"
+                >
+                  <p className="px-3 pb-1 pt-2 text-[11px] text-[var(--dim)]">引用该节点生成</p>
+                  <button
+                    type="button"
+                    className={menuItem}
+                    disabled={quickGenBusy}
+                    onClick={() => void runQuickGen(srcNode)}
+                  >
+                    <Icon name="image" size={16} />
+                    图片生成
+                    <span className="ml-auto text-[11px] text-[var(--dim)]">ComfyUI</span>
+                  </button>
+                  <p className="px-3 pb-1.5 pt-1 text-[10px] leading-relaxed text-[var(--dim)]">
+                    只接图片通道 · 视频/音频还没有
+                  </p>
+                </div>
+              );
+            })()}
 
           {/* add menu */}
           {addMenu && (

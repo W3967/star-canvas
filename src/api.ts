@@ -27,7 +27,9 @@ export type EdgeLabel =
   | "放大"
   | "差分"
   | "定稿自"
-  | "锁定";
+  | "锁定"
+  /** P012c：卡片加号建出来的下游节点 = 上游的产物喂给它，不是软性「参考」 */
+  | "生成自";
 export type ChecklistMark = "pass" | "fail" | "na";
 export type Checklist = Record<string, ChecklistMark>;
 export type WakeState = "notified" | "queued";
@@ -296,6 +298,11 @@ export interface SendMessageArgs {
   wake: boolean;
   /** 生图通道：comfy（默认）/ doubao。P007B 起可扩展。 */
   channel?: string;
+  /**
+   * P012c：从哪张卡片发起的。给了就把任务节点落在这张卡片右侧 +80px
+   * （卡片加号生成走这条），不给就维持原来的行为（对话抽屉发起）。
+   */
+  anchorNodeId?: string;
 }
 
 export interface SendMessageResult {
@@ -723,6 +730,7 @@ function createTauriApi(): StarCanvasApi {
         durationTier: args.durationTier,
         wake: args.wake,
         channel: args.channel ?? "comfy",
+        anchorNodeId: args.anchorNodeId ?? null,
       });
     },
 

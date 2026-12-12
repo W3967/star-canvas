@@ -95,6 +95,37 @@ fn next_result_position(db: &Db, board_id: &str) -> (f64, f64, i64) {
     (max_right + 80.0, 0.0, max_z)
 }
 
+/// 结果节点落在哪。
+///
+/// P012c 起，从卡片加号发起的任务节点落在**发起卡片右侧 +80**（不在原点），
+/// 结果就落在那张任务卡的位置 —— 「新卡片从旁边长出来」才成立。
+/// 对话抽屉发起的任务节点仍在原点（历史行为），退回「生成结果」区。
+fn result_anchor(db: &Db, board_id: &str, task: &crate::db::GenTask) -> (f64, f64, i64) {
+    let anchor: Option<(f64, f64)> = {
+        let conn = db.lock();
+        task.task_node_id
+            .as_deref()
+            .and_then(|id| db::get_node(&conn, board_id, id).ok().flatten())
+            .filter(|n| n.x.abs() > 0.5 || n.y.abs() > 0.5)
+            .map(|n| (n.x, n.y))
+    };
+    match anchor {
+        Some((x, y)) => {
+            let max_z: i64 = {
+                let conn = db.lock();
+                conn.query_row(
+                    "SELECT COALESCE(MAX(z),0) FROM nodes WHERE board_id=?1",
+                    rusqlite::params![board_id],
+                    |r| r.get(0),
+                )
+                .unwrap_or(0)
+            };
+            (x, y, max_z)
+        }
+        None => next_result_position(db, board_id),
+    }
+}
+
 /// 弹系统通知。失败不致命，忽略即可（用户可能没授通知权限）。
 fn notify(app: &Option<tauri::AppHandle>, title: &str, body: &str) {
     use tauri_plugin_notification::NotificationExt;
@@ -206,11 +237,7 @@ pub fn run_image_task(
             }
             set_task_status(db, task_id, "completed", None, Some(created))?;
             // 出图要一两分钟，用户切走了也该知道好了
-            notify(
-                &app,
-                "未晞画好了",
-                "结果已落到画布右侧，点开看看",
-            );
+            notify(&app, "未晞画好了", "结果已经放回画布了，点开看看");
         }
         Err(err) => {
             // 失败原因原文保留，前端任务卡直接显示
@@ -250,7 +277,7 @@ fn land_result_node(
     let (w, media_h) = fit_size(natural_w, natural_h, 420.0, 600.0);
     let h = media_h + 34.0;
 
-    let (base_x, base_y, max_z) = next_result_position(db, &task.board_id);
+    let (base_x, base_y, max_z) = result_anchor(db, &task.board_id, task);
 
     let node = CanvasNode {
         id: node_id.clone(),

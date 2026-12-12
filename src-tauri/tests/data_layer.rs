@@ -1556,6 +1556,7 @@ fn image_mode_does_not_call_deepseek() {
         1,
         "medium",
         None,
+        None,
     )
     .unwrap();
     assert_eq!(result["wakeState"], "queued");
@@ -1823,4 +1824,105 @@ fn asset_copied_to_board_survives_asset_delete() {
         !media_dir.join(&asset.blob_key).exists(),
         "资产自己的文件已移走"
     );
+}
+
+// --- P012c：卡片加号生成 ---------------------------------------------------
+
+/// 卡片加号发起：任务节点落发起卡片右侧 +80，连线标签「生成自」。
+#[test]
+fn anchored_task_lands_right_of_card_with_generated_edge() {
+    let dir = tmp_dir("anchored-task");
+    let database = Db::open(&dir).unwrap();
+    let board_id = "board-anchor";
+    {
+        let conn = database.lock();
+        db::create_board(&conn, board_id, "锚点板", 1).unwrap();
+        db::upsert_node(&conn, &sample_node(board_id, "src", "上游卡片")).unwrap();
+    }
+
+    let enqueued = ranmiki_canvas_lib::enqueue_media_message(
+        &database,
+        board_id,
+        "用这张生成",
+        &["src".to_string()],
+        "image",
+        "1:1",
+        1,
+        "medium",
+        None,
+        Some("src"),
+    )
+    .unwrap();
+    let task_node_id = enqueued["taskNodeId"].as_str().unwrap().to_string();
+
+    let conn = database.lock();
+    let data = db::get_board_data(&conn, board_id).unwrap();
+    let src = data.nodes.iter().find(|n| n.id == "src").unwrap();
+    let task_node = data
+        .nodes
+        .iter()
+        .find(|n| n.id == task_node_id)
+        .expect("任务节点该建出来");
+    assert_eq!(
+        task_node.x,
+        src.x + src.w + 80.0,
+        "任务节点该落在发起卡片右侧 +80"
+    );
+    assert_eq!(task_node.y, src.y, "纵向对齐发起卡片");
+    assert_eq!(task_node.kind, "task");
+
+    let edge = data
+        .edges
+        .iter()
+        .find(|e| e.to_id == task_node_id)
+        .expect("上游到任务节点要有连线");
+    assert_eq!(edge.label, "生成自", "卡片加号建的下游连线标签");
+    assert_eq!(edge.from_id, "src");
+}
+
+/// 对照：对话抽屉发起（无锚点）保持老行为 —— 任务节点在原点、标签「参考」。
+#[test]
+fn chat_style_task_stays_at_origin_with_reference_edge() {
+    let dir = tmp_dir("unanchored-task");
+    let database = Db::open(&dir).unwrap();
+    let board_id = "board-plain";
+    {
+        let conn = database.lock();
+        db::create_board(&conn, board_id, "普通板", 1).unwrap();
+        db::upsert_node(&conn, &sample_node(board_id, "ref", "参考图")).unwrap();
+    }
+
+    let enqueued = ranmiki_canvas_lib::enqueue_media_message(
+        &database,
+        board_id,
+        "画一张",
+        &["ref".to_string()],
+        "image",
+        "1:1",
+        1,
+        "medium",
+        None,
+        None,
+    )
+    .unwrap();
+    let task_node_id = enqueued["taskNodeId"].as_str().unwrap().to_string();
+
+    let conn = database.lock();
+    let data = db::get_board_data(&conn, board_id).unwrap();
+    let task_node = data
+        .nodes
+        .iter()
+        .find(|n| n.id == task_node_id)
+        .expect("任务节点该建出来");
+    assert_eq!(
+        (task_node.x, task_node.y),
+        (0.0, 0.0),
+        "无锚点时维持原行为（原点）"
+    );
+    let edge = data
+        .edges
+        .iter()
+        .find(|e| e.to_id == task_node_id)
+        .expect("参考连线要在");
+    assert_eq!(edge.label, "参考");
 }

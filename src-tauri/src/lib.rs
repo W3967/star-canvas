@@ -720,6 +720,8 @@ async fn send_message(
     wake: bool,
     // 生图通道：comfy（默认）/ doubao。P007B 起可扩展。
     channel: Option<String>,
+    // P012c：卡片加号发起时传发起卡片 id，任务节点落它右侧 +80px
+    anchor_node_id: Option<String>,
     // Tauri 注入，用于生成完成后弹系统通知
     app: tauri::AppHandle,
 ) -> Result<serde_json::Value, String> {
@@ -747,6 +749,7 @@ async fn send_message(
                 count,
                 &duration_tier,
                 channel.as_deref(),
+                anchor_node_id.as_deref(),
             )?;
             // P007：图片任务投进后台队列——先返回给前端（状态是 pending），
             // 真正的生图在另一个 blocking 线程里跑，前端 4s 轮询看状态推进。
@@ -770,6 +773,10 @@ async fn send_message(
 }
 
 /// 图片/视频只建 pending 任务，wake_state 保持 queued。P007 才接生图。
+///
+/// `anchor_node_id`：P012c 的卡片加号生成传发起卡片；任务节点落它右侧 +80px，
+/// 连线标签用「生成自」（上游产物喂下游）。对话抽屉发起传 None，维持原来的行为。
+#[allow(clippy::too_many_arguments)]
 pub fn enqueue_media_message(
     database: &Db,
     board_id: &str,
@@ -780,6 +787,7 @@ pub fn enqueue_media_message(
     count: i64,
     duration_tier: &str,
     channel: Option<&str>,
+    anchor_node_id: Option<&str>,
 ) -> Result<serde_json::Value, String> {
     let conn = database.lock();
     let now = now_ms();
@@ -806,6 +814,14 @@ pub fn enqueue_media_message(
             |r| r.get(0),
         )
         .map_err(|e| e.to_string())?;
+    // 有锚点就落在发起卡片右侧 +80；没有就是老行为 (0,0)。
+    let (node_x, node_y) = match anchor_node_id {
+        Some(id) => match db::get_node(&conn, board_id, id)? {
+            Some(anchor) => (anchor.x + anchor.w + 80.0, anchor.y),
+            None => (0.0, 0.0),
+        },
+        None => (0.0, 0.0),
+    };
     let task_node = CanvasNode {
         id: task_node_id.clone(),
         board_id: board_id.to_string(),
@@ -813,7 +829,8 @@ pub fn enqueue_media_message(
         title: body.chars().take(40).collect::<String>(),
         body: body.to_string(),
         status: None,
-        x: 0.0, y: 0.0,
+        x: node_x,
+        y: node_y,
         w: if mode == "video" { 300.0 } else { 280.0 },
         h: if mode == "video" { 220.0 } else { 200.0 },
         z: max_z + 1,
@@ -865,8 +882,10 @@ pub fn enqueue_media_message(
             updated_at: now,
         },
     )?;
+    // P012c：卡片加号建的下游用「生成自」；对话抽屉发起的仍是「参考」。
+    let edge_label = if anchor_node_id.is_some() { "生成自" } else { "参考" };
     for from in ref_node_ids {
-        db::create_edge(&conn, board_id, from, &task_node_id, "参考")?;
+        db::create_edge(&conn, board_id, from, &task_node_id, edge_label)?;
     }
     db::touch_board(&conn, board_id, now)?;
     Ok(serde_json::json!({
