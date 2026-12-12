@@ -4,9 +4,9 @@
 //   1. 建板/删板/备份往返一致性
 //   2. 杀进程重开数据完整（用"关连接再新开"等价模拟进程重启）
 //   3. 迁移前后表结构 diff
-use star_canvas_lib::backup;
-use star_canvas_lib::db::{self, CanvasEdge, CanvasGroup, CanvasNode, ChatMessage, Db, GenTask};
-use star_canvas_lib::preset;
+use ranmiki_canvas_lib::backup;
+use ranmiki_canvas_lib::db::{self, CanvasEdge, CanvasGroup, CanvasNode, ChatMessage, Db, GenTask};
+use ranmiki_canvas_lib::preset;
 use std::collections::HashMap;
 use std::fs;
 use std::io::Write;
@@ -304,7 +304,7 @@ fn rollback_dirs_kept_at_most_three() {
         std::thread::sleep(std::time::Duration::from_millis(15));
     }
     assert_eq!(count(&dir), 5);
-    star_canvas_lib::backup::prune_rollbacks(&dir, 3);
+    ranmiki_canvas_lib::backup::prune_rollbacks(&dir, 3);
     assert_eq!(count(&dir), 3, "应只保留最近 3 份留底");
 }
 
@@ -366,7 +366,7 @@ fn restore_board_accepts_snapshot_without_board_id() {
 /// 这两个要求必须同时成立，所以测试把它们串在一条链上验。
 #[test]
 fn gc_trashes_media_on_delete_and_restores_on_undo() {
-    use star_canvas_lib::gc;
+    use ranmiki_canvas_lib::gc;
 
     let dir = tmp_dir("gc");
     let database = Db::open(&dir).unwrap();
@@ -443,7 +443,7 @@ fn gc_trashes_media_on_delete_and_restores_on_undo() {
 /// 共用媒体不能被误删：两个节点指向同一 blob，删一个，文件应原地不动。
 #[test]
 fn gc_keeps_blob_still_referenced_by_another_node() {
-    use star_canvas_lib::gc;
+    use ranmiki_canvas_lib::gc;
 
     let dir = tmp_dir("gc-shared");
     let database = Db::open(&dir).unwrap();
@@ -479,7 +479,7 @@ fn gc_keeps_blob_still_referenced_by_another_node() {
 /// 回收站过期清理：7 天前的文件会被删，新文件保留。
 #[test]
 fn trash_prune_removes_only_expired_files() {
-    use star_canvas_lib::media;
+    use ranmiki_canvas_lib::media;
 
     let dir = tmp_dir("trash-prune");
     let stale = dir.join("trash").join("b").join("old.png");
@@ -536,7 +536,7 @@ fn thumbnail_is_capped_and_decodable() {
     img.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
         .unwrap();
 
-    let thumb = star_canvas_lib::media::make_thumbnail(&png, 720).unwrap();
+    let thumb = ranmiki_canvas_lib::media::make_thumbnail(&png, 720).unwrap();
     let decoded = image::load_from_memory(&thumb).unwrap();
     assert!(decoded.width() <= 720 && decoded.height() <= 720);
     assert!(thumb.len() < png.len(), "缩略图应比原图小");
@@ -1229,7 +1229,7 @@ fn multi_board_isolation_delete_guards_and_empty_title() {
     fs::write(&b2_media, b"board-2").unwrap();
     fs::write(&ghost_media, b"leave-me").unwrap();
 
-    star_canvas_lib::remove_board(&database, "b1").unwrap();
+    ranmiki_canvas_lib::remove_board(&database, "b1").unwrap();
     assert!(!dir.join("media").join("b1").exists(), "删掉的板媒体目录应消失");
     assert_eq!(fs::read(&b2_media).unwrap(), b"board-2");
     {
@@ -1255,11 +1255,11 @@ fn multi_board_isolation_delete_guards_and_empty_title() {
         }
     }
 
-    let missing = star_canvas_lib::remove_board(&database, "ghost").unwrap_err();
+    let missing = ranmiki_canvas_lib::remove_board(&database, "ghost").unwrap_err();
     assert!(missing.contains("不存在"), "{missing}");
     assert_eq!(fs::read(&ghost_media).unwrap(), b"leave-me", "删不存在的板不能动媒体");
 
-    let last = star_canvas_lib::remove_board(&database, "b2").unwrap_err();
+    let last = ranmiki_canvas_lib::remove_board(&database, "b2").unwrap_err();
     assert!(last.contains("至少保留一张画布"), "{last}");
     assert_eq!(fs::read(&b2_media).unwrap(), b"board-2", "拒绝删最后一张时媒体还在");
     let conn = database.lock();
@@ -1332,7 +1332,7 @@ fn preset_import_on_two_boards_keeps_each_copy() {
     };
     let b_bytes = fs::read(&b_png).unwrap();
     assert!(!b_bytes.is_empty());
-    star_canvas_lib::remove_board(&database, "board-a").unwrap();
+    ranmiki_canvas_lib::remove_board(&database, "board-a").unwrap();
     assert!(!dir.join("media").join("board-a").exists());
     assert_eq!(fs::read(&b_png).unwrap(), b_bytes, "删 A 不能动 B 的原图");
     let conn = database.lock();
@@ -1414,8 +1414,8 @@ fn spawn_deepseek(status: u16, body: &str, hold: std::time::Duration) -> (String
     (format!("http://127.0.0.1:{port}"), seen)
 }
 
-fn chat_config(base: &str, timeout_ms: u64) -> star_canvas_lib::chat::ChatConfig {
-    star_canvas_lib::chat::ChatConfig {
+fn chat_config(base: &str, timeout_ms: u64) -> ranmiki_canvas_lib::chat::ChatConfig {
+    ranmiki_canvas_lib::chat::ChatConfig {
         base_url: base.into(),
         model: "deepseek-chat".into(),
         timeout: std::time::Duration::from_millis(timeout_ms),
@@ -1426,20 +1426,20 @@ fn chat_config(base: &str, timeout_ms: u64) -> star_canvas_lib::chat::ChatConfig
 fn deepseek_key_is_sealed_and_roundtrips() {
     let dir = tmp_dir("seal-key");
     let key = "sk-test-fixture-not-a-real-key";
-    star_canvas_lib::secrets::seal(&dir, key).unwrap();
+    ranmiki_canvas_lib::secrets::seal(&dir, key).unwrap();
     let stored = fs::read(dir.join("secrets").join("deepseek.bin")).unwrap();
     assert!(
         !stored.windows(key.len()).any(|window| window == key.as_bytes()),
         "密文文件里不能出现明文密钥"
     );
-    assert_eq!(star_canvas_lib::secrets::open(&dir).unwrap().as_deref(), Some(key));
+    assert_eq!(ranmiki_canvas_lib::secrets::open(&dir).unwrap().as_deref(), Some(key));
 }
 
 #[test]
 fn deepseek_chat_replies_on_the_requesting_board_only() {
     let dir = tmp_dir("deepseek-ok");
     let database = Db::open(&dir).unwrap();
-    star_canvas_lib::secrets::seal(&database.data_dir, "sk-test-fixture").unwrap();
+    ranmiki_canvas_lib::secrets::seal(&database.data_dir, "sk-test-fixture").unwrap();
     {
         let conn = database.lock();
         db::create_board(&conn, "board-a", "A", 1).unwrap();
@@ -1450,7 +1450,7 @@ fn deepseek_chat_replies_on_the_requesting_board_only() {
     }
     let reply = r#"{"choices":[{"message":{"role":"assistant","content":"下一张画雪地里的她"}}]}"#;
     let (base, seen) = spawn_deepseek(200, reply, std::time::Duration::from_millis(0));
-    let result = star_canvas_lib::chat::send_chat(
+    let result = ranmiki_canvas_lib::chat::send_chat(
         &database,
         "board-a",
         "下一张画什么",
@@ -1485,7 +1485,7 @@ fn deepseek_failure_writes_nothing_and_timeout_settles() {
         let conn = database.lock();
         db::create_board(&conn, "board-a", "A", 1).unwrap();
     }
-    let missing = star_canvas_lib::chat::send_chat(
+    let missing = ranmiki_canvas_lib::chat::send_chat(
         &database,
         "board-a",
         "你好",
@@ -1495,9 +1495,9 @@ fn deepseek_failure_writes_nothing_and_timeout_settles() {
     .unwrap_err();
     assert!(missing.contains("还没有配置"), "{missing}");
 
-    star_canvas_lib::secrets::seal(&database.data_dir, "sk-test-fixture").unwrap();
+    ranmiki_canvas_lib::secrets::seal(&database.data_dir, "sk-test-fixture").unwrap();
     let (base, _) = spawn_deepseek(500, "nope sk-test-fixture", std::time::Duration::from_millis(0));
-    let err = star_canvas_lib::chat::send_chat(
+    let err = ranmiki_canvas_lib::chat::send_chat(
         &database,
         "board-a",
         "你好",
@@ -1517,7 +1517,7 @@ fn deepseek_failure_writes_nothing_and_timeout_settles() {
         r#"{"choices":[{"message":{"content":"太慢"}}]}"#,
         std::time::Duration::from_secs(3),
     );
-    let timed = star_canvas_lib::chat::send_chat(
+    let timed = ranmiki_canvas_lib::chat::send_chat(
         &database,
         "board-a",
         "还在吗",
@@ -1535,13 +1535,13 @@ fn deepseek_failure_writes_nothing_and_timeout_settles() {
 fn image_mode_does_not_call_deepseek() {
     let dir = tmp_dir("deepseek-image");
     let database = Db::open(&dir).unwrap();
-    star_canvas_lib::secrets::seal(&database.data_dir, "sk-test-fixture").unwrap();
+    ranmiki_canvas_lib::secrets::seal(&database.data_dir, "sk-test-fixture").unwrap();
     {
         let conn = database.lock();
         db::create_board(&conn, "board-a", "A", 1).unwrap();
     }
     let (_base, seen) = spawn_deepseek(200, r#"{"choices":[{"message":{"content":"不该出现"}}]}"#, std::time::Duration::from_millis(0));
-    let result = star_canvas_lib::enqueue_media_message(
+    let result = ranmiki_canvas_lib::enqueue_media_message(
         &database,
         "board-a",
         "画一张",
